@@ -29,7 +29,7 @@ import type {
 import { withShareToken, ApiError, json, send } from './client';
 import { instanceApiUrl } from '../lib/instance';
 
-export type SessionCapabilities = { observedAt: string; protocol?: string; structuredApproval: string; terminal: string; turnRecovery: string; verification: string; localFileDelivery: string };
+export type SessionCapabilities = { observedAt: string; protocol?: string; structuredApproval: string; steering?: 'available' | 'unavailable' | 'unverified'; terminal: string; turnRecovery: string; verification: string; localFileDelivery: string };
 
 export type MatterDetail = { id: string; title: string; status: 'open' | 'done' | 'cancelled'; sessions: Session[]; schedules: Array<{ id: string; name: string; enabled: boolean }>; originUrl?: string };
 export type Session = Omit<SharedSession, 'state'> & { state: string; matter?: import('@dutydeck/shared').MatterSummary; sourceContext?: SessionSourceContext; roleBoundary?: import('@dutydeck/shared').RoleBoundarySummary };

@@ -44,7 +44,7 @@ export function ConfirmDialog({ open, title, description, confirmLabel, tone = '
         <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-md border ${danger ? 'border-danger-border bg-danger-soft text-danger' : 'border-warning-border bg-warning-soft text-warning'}`}><AlertTriangle size={19} strokeWidth={1.8}/></div>
         <div className="min-w-0 pt-0.5">
           <h2 className="text-title font-semibold tracking-[-.01em] text-primary">{title}</h2>
-          <p className="mt-1.5 text-caption text-subtle">{description}</p>
+          <p className="mt-1.5 text-caption text-subtle [overflow-wrap:anywhere]">{description}</p>
         </div>
       </div>
       {error && <div className="mt-4"><Banner tone="danger">{error}</Banner></div>}

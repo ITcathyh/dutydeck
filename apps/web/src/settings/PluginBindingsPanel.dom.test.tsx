@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import userEvent from '@testing-library/user-event';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PluginBindingsPanel } from './PluginBindingsPanel';
 import { pluginBindingsApi } from '../api';
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
@@ -67,6 +68,51 @@ function mountBindings() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(<QueryClientProvider client={client}><PluginBindingsPanel/></QueryClientProvider>);
 }
+
+it('keeps decimal points and list separators while typing and parses on save', async () => {
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({ bindings: [], diagnostics: [], packages: [{ name: 'sample', scope: 'global', apiVersion: 1, requiredSkills: [], legacyGlobal: [], configSchema: {
+    ratio: { type: 'number', description: 'Ratio', default: 1 }, paths: { type: 'string_list', description: 'Paths' }
+  } }] });
+  const save = vi.spyOn(pluginBindingsApi, 'save').mockImplementation(async input => ({ binding: { ...input, id: 'binding', revision: 1 } }));
+  mountBindings();
+  const user = userEvent.setup({ delay: null });
+  await user.selectOptions(await screen.findByLabelText('插件'), 'sample');
+  await user.type(screen.getByLabelText('Bot App ID'), 'bot');
+  const ratio = screen.getByLabelText('ratio') as HTMLInputElement;
+  await user.clear(ratio);
+  await user.type(ratio, '2.5');
+  expect(ratio.value).toBe('2.5');
+  await user.type(screen.getByLabelText('paths'), 'alpha, beta');
+  await user.type(screen.getByLabelText('额外必需技能'), 'sample/one,sample/two');
+  await user.click(screen.getByRole('button', { name: '保存绑定' }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ config: { ratio: 2.5, paths: ['alpha', 'beta'] }, skills: ['sample/one', 'sample/two'] })));
+});
+
+it('parses an offline save using the submitted plugin even after switching plugins', async () => {
+  const base = { scope: 'global' as const, apiVersion: 1, requiredSkills: [], legacyGlobal: [] };
+  vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({ bindings: [], diagnostics: [], packages: [
+    { ...base, name: 'first', configSchema: { ratio: { type: 'number', description: 'Ratio' }, paths: { type: 'string_list', description: 'Paths' } } },
+    { ...base, name: 'second', configSchema: {} }
+  ] });
+  const save = vi.spyOn(pluginBindingsApi, 'save').mockImplementation(async input => ({ binding: { ...input, id: 'binding', revision: 1 } }));
+  mountBindings();
+  const plugin = await screen.findByLabelText('插件') as HTMLSelectElement;
+  fireEvent.change(plugin, { target: { value: 'first' } });
+  fireEvent.change(screen.getByLabelText('Bot App ID'), { target: { value: 'bot' } });
+  fireEvent.change(screen.getByLabelText('ratio'), { target: { value: '2.5' } });
+  fireEvent.change(screen.getByLabelText('paths'), { target: { value: 'alpha, beta' } });
+  const submit = screen.getByRole('button', { name: '保存绑定' }) as HTMLButtonElement;
+  onlineManager.setOnline(false);
+  try {
+    fireEvent.click(submit);
+    await waitFor(() => expect(submit.disabled).toBe(true));
+    fireEvent.change(plugin, { target: { value: 'second' } });
+    expect(save).not.toHaveBeenCalled();
+  } finally { onlineManager.setOnline(true); }
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ plugin: 'first', config: { ratio: 2.5, paths: ['alpha', 'beta'] } }));
+  expect(plugin.value).toBe('second');
+});
 
 it('keeps edits typed during save and uses the returned revision for the next save', async () => {
   vi.spyOn(pluginBindingsApi, 'list').mockResolvedValue({ bindings: [], diagnostics: [], packages: [{ name: 'sample', scope: 'global', apiVersion: 1, requiredSkills: [], legacyGlobal: [], configSchema: { note: { type: 'string', description: 'Note' } } }] });

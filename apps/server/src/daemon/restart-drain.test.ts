@@ -20,6 +20,8 @@ function activityResponse(runningTasks: number) {
 function daemonApi(counts: number[], options: { drainStatus?: number; activityStatus?: number } = {}) {
   const drains: boolean[] = [];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (new URL(url).pathname === '/health') return Response.json({ ok: true });
+    if (new URL(url).pathname === '/health/ready') return Response.json({ ready: true });
     if (new URL(url).pathname === '/api/system/drain') {
       drains.push(JSON.parse(String(init?.body)).draining);
       return (options.drainStatus ? { ok: false, status: options.drainStatus, json: async () => ({}) } : { ok: true, status: 200, json: async () => ({ draining: true }) }) as unknown as Response;
@@ -256,7 +258,7 @@ describe('restart 前等待正在执行的任务结束（drain）', () => {
         }
       }
     });
-    const fetcher = vi.fn();
+    const fetcher = daemonApi([]).fetch;
 
     const result = await daemonRestart({ force: true }, {
       serve: vi.fn(), runCommand: world.run, platform: 'linux', checkSqlite: passingSqlite,
@@ -264,7 +266,7 @@ describe('restart 前等待正在执行的任务结束（drain）', () => {
     });
 
     expect(result).toMatchObject({ ok: true, action: 'restart', state: 'restarted' });
-    expect(fetcher).not.toHaveBeenCalled();
+    expect(fetcher.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/health', '/health/ready']);
     expect(world.calls).toContain(`systemctl --user restart ${UNIT}`);
   });
 
@@ -444,7 +446,7 @@ describe('restart 前等待正在执行的任务结束（drain）', () => {
       mainPid: old.pid, workingDirectory: tmp,
       on: { restart: async () => { await kill(old); next = idleProcess(); writeState(dir, daemonState(next, 'gen-2')); } }
     });
-    const fetcher = vi.fn(async () => activityResponse(0));
+    const fetcher = daemonApi([0]).fetch;
 
     const result = await daemonRestart({ drainTimeout: '30' }, {
       serve: vi.fn(), runCommand: world.run, platform: 'linux', checkSqlite: passingSqlite,
@@ -759,6 +761,23 @@ describe('restart 前等待正在执行的任务结束（drain）', () => {
     expect(api.drains).toEqual([true, false]);
     expect(sys.calls.some(call => call.includes(' restart '))).toBe(false);
     await api.close();
+  });
+
+  it('waits for readiness after a new foreground generation is verified', async () => {
+    const old = idleProcess();
+    writeState(dir, daemonState(old, 'gen-1'));
+    const world = systemctl({ mainPid: old.pid, workingDirectory: tmp,
+      on: { restart: async () => { await kill(old); writeState(dir, daemonState(idleProcess(), 'gen-2')); } } });
+    let checks = 0;
+    const api = daemonApi([0]);
+    const result = await daemonRestart({ unit: UNIT }, {
+      serve: vi.fn(), runCommand: world.run, platform: 'linux', checkSqlite: passingSqlite,
+      fetch: async (url, init) => new URL(String(url)).pathname === '/health/ready'
+        ? Response.json({ ready: ++checks > 1, pending: ['listener'] }) : api.fetch(String(url), init),
+      sleep: vi.fn(), info: vi.fn(), warn: vi.fn()
+    });
+    expect(result.ok).toBe(true);
+    expect(checks).toBe(2);
   });
 
   it('restart --unit：start --foreground 的 unit 交给守护状态那条 systemd 重启', async () => {

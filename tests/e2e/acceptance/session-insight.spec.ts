@@ -289,6 +289,9 @@ test.describe('Session Insight E2E Browser Acceptance', () => {
   test('Scenario 3: session overview preserves denominator across cold and warm cache', async ({ page }) => {
     test.setTimeout(90_000);
 
+    const analyzed = await env.createSession('codex', 'OVERVIEW_ANALYZED_TASK');
+    expect(await refreshAndWaitTerminal(analyzed.sessionId)).toBe('succeeded');
+
     // 显式创建一个全新的未分析会话，确保候选会话中同时存在已分析和未分析状态
     const unanalyzedRes = await serverInstance.request('POST', '/api/sessions', {
       cwd: serverInstance.sourceRepo,

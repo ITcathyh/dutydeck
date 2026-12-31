@@ -147,6 +147,7 @@ function createForceCloseTransport() {
 }
 
 export interface LarkMessageEvent {
+  agentAction?: string;
   messageId: string;
   /** 内部合成入站的真实飞书回复锚点；messageId 仍用于入站去重。随 inbox 持久化。 */
   replyMessageId?: string;

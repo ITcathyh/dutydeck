@@ -1,3 +1,4 @@
+import { request } from 'node:http';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +43,10 @@ async function harness(options: { ackFailure?: boolean; native?: boolean; missin
   const handler = vi.fn(async () => { order.push('registered'); return { status: 'deferred' as const, askId: 'confirmation_fixture', reason: 'deferred confirmation' }; });
   broker.addDeferredHandler(handler);
   const app = await buildApp(runtime as any, { auth: { mode: 'token', getToken: async () => 'access', localOnly: false }, relay: { runtime: runtime as any, broker, capabilities } });
+  let disconnected!: () => void;
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
   app.addHook('preHandler', async (request, reply) => {
+    if (request.url.endsWith('/ask')) reply.raw.once('close', disconnected);
     if (request.url.endsWith('/deferred-ack')) {
       order.push('ack');
       if (options.ackFailure) return reply.code(503).send({ error: 'fixture unavailable' });
@@ -67,7 +71,7 @@ async function harness(options: { ackFailure?: boolean; native?: boolean; missin
     const exit = new Promise<{ code: number | null; signal: string | null }>(resolve => child!.on('exit', (code, signal) => resolve({ code, signal })));
     return { child, exit, get stdout() { return stdout; }, get stderr() { return stderr; } };
   };
-  return { app, capabilities, runtime, handler, order, launch, env, newerTask: () => { activeTaskId = 'task_new'; }, newerAttempt: () => { activeAttemptId = 'attempt_new'; } };
+  return { app, capabilities, runtime, handler, order, launch, env, closed, newerTask: () => { activeTaskId = 'task_new'; }, newerAttempt: () => { activeAttemptId = 'attempt_new'; } };
 }
 
 describe('deferred relay delivery and host stop handshake', () => {
@@ -129,6 +133,27 @@ describe('deferred relay delivery and host stop handshake', () => {
     const ack = await h.app.inject({ method: 'POST', url: '/api/relay/sessions/self/deferred-ack', headers, payload: { askId: 'confirmation_fixture' } });
     expect(ack.statusCode).toBe(404);
     expect(h.order).not.toContain('interrupt');
+  });
+  it.each(['delivery', 'registration'])('ends the original turn after disconnect during %s', async phase => {
+    const h = await harness();
+    const controller = new AbortController();
+    if (phase === 'delivery') h.handler.mockImplementationOnce(async () => {
+      controller.abort();
+      await h.closed;
+      return { status: 'deferred', askId: 'confirmation_fixture', reason: 'deferred confirmation' };
+    });
+    else h.runtime.deferTurn.mockImplementationOnce(async () => { controller.abort(); await h.closed; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await new Promise<void>((resolve, reject) => {
+      const req = request(h.env.dutydeck_relay_url + '/sessions/self/ask', { method: 'POST', agent: false, signal: controller.signal,
+        headers: { authorization: `Bearer ${h.env.dutydeck_relay_token}`, 'content-type': 'application/json' } });
+      req.once('error', error => controller.signal.aborted ? resolve() : reject(error));
+      req.end(JSON.stringify({ question: 'Q', choices: [{ label: 'Y' }] }));
+    });
+    await vi.waitFor(() => expect(h.runtime.deferTurn).toHaveBeenCalledOnce());
+    await h.closed;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.runtime.deferTurn).toHaveBeenLastCalledWith('ses_fixture', 'task_original', 'confirmation_fixture', true, 'attempt_original');
   });
   it('fails closed when an unknown client omits the deferred ACK', async () => {
     const h = await harness();

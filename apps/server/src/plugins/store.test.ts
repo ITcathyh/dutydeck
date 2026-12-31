@@ -504,6 +504,13 @@ describe('dutydeck plugin CLI', () => {
     expect(result.out).toContain('.dutydeck-plugin/plugin.json');
   });
 
+  it('reports the same strict inspection failure in JSON and the exit result', async () => {
+    await writePlugin(join(temp, 'invalid'), declarative('invalid'));
+    const result = await cli('inspect', ['invalid'], { json: true, strict: true });
+    expect(result.ok).toBe(false);
+    expect(JSON.parse(result.out)).toMatchObject({ ok: false, strictIssues: [{ field: 'permissions.secrets' }] });
+  });
+
   it('inspects and tests a plugin source without installing it', async () => {
     await writePlugin(join(temp, 'inspectable'), declarative('inspectable'));
     const inspected = JSON.parse((await cli('inspect', ['inspectable'], { json: true })).out);

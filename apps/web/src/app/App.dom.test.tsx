@@ -19,6 +19,7 @@ import { toastStore } from '../ui/useToasts';
 import { EXPERIMENTAL_STORAGE_KEY, writeExperimental } from '../settings/experimental';
 import { SEND_OPERATIONS_STORAGE_KEY } from '../sessions/send-operations';
 import { MACHINE_OFFLINE_TEXT } from '../sessions/status';
+import { clearCachedAgentModels, writeCachedAgentModels } from '../agents/model-cache';
 import { setInstance } from '../lib/instance';
 import { resetUnreadResults } from '../sessions/unread-results';
 
@@ -78,6 +79,73 @@ it('preserves sidebar visibility for persisted background sources', async () => 
   for (const { source } of backgroundKindCases.filter(row => row.hidden)) {
     expect(sidebar.queryByRole('button', { name: new RegExp(source) })).toBeNull();
   }
+});
+
+it('切换实例后等待当前实例的模型响应再允许发送', async () => {
+  const model = { models: [{ id: 'local', name: '本机模型' }], defaultModel: 'local', reasoningEfforts: [] };
+  writeCachedAgentModels('codex', undefined, model);
+  setInstance('remote');
+  window.history.replaceState(null, '', '/instances/remote/sessions/s1');
+  mockAppApi({ sessions: [session('s1')] });
+  let finish!: (value: typeof model) => void;
+  vi.mocked(api.agentModels).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  renderApp();
+  const input = await screen.findByLabelText('消息');
+  fireEvent.change(input, { target: { value: '测试' } });
+  expect(screen.queryByText('local')).toBeNull();
+  expect((screen.getByRole('button', { name: '模型加载完成后才能发送消息' }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => finish({ ...model, defaultModel: 'remote-model' }));
+  await screen.findByText('remote-model');
+  expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false);
+  clearCachedAgentModels('codex');
+  setInstance(undefined);
+  clearCachedAgentModels('codex');
+});
+
+it.each(['失败', '一直不返回'])('本实例已有缓存时模型接口%s仍能发送', async outcome => {
+  setInstance('remote');
+  window.history.replaceState(null, '', '/instances/remote/sessions/s1');
+  writeCachedAgentModels('codex', undefined, { models: [{ id: 'cached', name: '缓存模型' }], defaultModel: 'cached', reasoningEfforts: [] });
+  mockAppApi({ sessions: [session('s1')] });
+  if (outcome === '失败') vi.mocked(api.agentModels).mockRejectedValue(new Error('offline'));
+  else vi.mocked(api.agentModels).mockImplementation(() => new Promise(() => {}));
+  const send = vi.spyOn(api, 'send').mockResolvedValue({ accepted: true, task: { id: 't1', sessionId: 's1', prompt: '测试', status: 'queued', createdAt: session('s1').createdAt, updatedAt: session('s1').updatedAt } });
+  try {
+    const { client } = renderApp();
+    await screen.findByText('cached');
+    expect(api.agentModels).toHaveBeenCalled();
+    if (outcome === '失败') await waitFor(() => expect(client.isFetching()).toBe(0));
+    fireEvent.change(screen.getByLabelText('消息'), { target: { value: '测试' } });
+    await user.click(screen.getByRole('button', { name: '发送消息' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.slice(0, 2)).toEqual(['s1', '测试']);
+  } finally { clearCachedAgentModels('codex'); }
+});
+
+it('插话能力未确认时随运行状态变化重新查询，确认后不重复查询', async () => {
+  window.history.replaceState(null, '', '/sessions/s1');
+  mockAppApi({ agents: [agent('pty-cli')], sessions: [session('s1', 'thinking')] });
+  const capabilities = await api.sessionCapabilities('s1');
+  const fetch = vi.mocked(api.sessionCapabilities).mockClear().mockResolvedValue({ ...capabilities, steering: 'unverified' });
+  updateComposerDraft(composerDraftKey('s1'), { text: '测试', mode: 'steer' });
+  const { client } = renderApp();
+  await screen.findByRole('button', { name: '加入队列' });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(fetch).toHaveBeenCalled();
+  fetch.mockClear().mockResolvedValue({ ...capabilities, steering: 'available' });
+  act(() => client.setQueryData(['sessions'], [session('s1', 'running_tool')]));
+  await screen.findByRole('button', { name: '立即插话' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  act(() => client.setQueryData(['sessions'], [{ ...session('s1', 'thinking'), name: '状态已切回' }]));
+  await screen.findByRole('heading', { level: 1, name: '状态已切回' });
+  expect(screen.getByRole('button', { name: '立即插话' })).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fetch.mockImplementationOnce(() => new Promise(() => {}));
+  act(() => { void client.refetchQueries({ queryKey: ['sessionCapabilities', 's1'] }); });
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  act(() => client.setQueryData(['sessions'], [{ ...session('s1', 'thinking'), name: '能力刷新中' }]));
+  await screen.findByRole('heading', { level: 1, name: '能力刷新中' });
+  expect(screen.getByRole('button', { name: '立即插话' })).toBeTruthy();
 });
 
 it('shows a busy task as unknown while its machine is offline and refreshes once it reconnects', async () => {
@@ -835,6 +903,30 @@ describe('可深链浮层的 URL 契约', () => {
     // 关掉设置不应该把用户踢回任务中心。
     expect(window.location.pathname).toBe('/sessions/s1');
     expect(window.location.search).toBe('');
+  });
+
+  it('归档只针对打开确认框时的任务，浏览器后退和前进都不沿用确认', async () => {
+    window.history.replaceState(null, '', '/sessions/s2');
+    mockAppApi({ sessions: [session('s1'), session('s2')], summaries: [summary('s1', '第一项'), summary('s2', '第二项')] });
+    const archive = vi.spyOn(api, 'archive').mockResolvedValue({ ...session('s1'), archivedAt: '2026-08-31T00:00:00Z' });
+    renderApp();
+    const sidebar = within(screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' }));
+    await user.click(await sidebar.findByRole('button', { name: /第一项/ }));
+    await screen.findByRole('heading', { level: 1, name: '第一项' });
+    fireEvent.keyDown(window, { key: 'e' });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('第一项');
+    act(() => window.history.back());
+    await screen.findByRole('heading', { level: 1, name: '第二项' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    act(() => window.history.forward());
+    await screen.findByRole('heading', { level: 1, name: '第一项' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(archive).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'e' });
+    await user.click(await screen.findByRole('button', { name: '确认归档' }));
+    await waitFor(() => expect(archive).toHaveBeenCalledWith('s1'));
+    expect(archive).toHaveBeenCalledTimes(1);
   });
 
   it('归档确认框没有 URL 表示，深链打不开', async () => {
@@ -1646,7 +1738,23 @@ describe('App pending composer mutations', () => {
     expect(Boolean(screen.queryByRole('button', { name: '移除引用 second.ts' }))).toBe(change === 'session' || change === 'new references');
   });
 
-  it('explains why retry cannot submit after the draft is emptied', async () => {
+  it('does not offer retry when a reference is removed before the failure arrives', async () => {
+    setup();
+    let reject!: (error: Error) => void;
+    const send = vi.spyOn(api, 'send').mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+    renderApp();
+    await screen.findByRole('textbox', { name: '消息' });
+    await addFile('/tmp/first.ts');
+    await user.click(await screen.findByRole('button', { name: '加入队列' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole('button', { name: '移除引用 first.ts' }));
+    await act(async () => reject(new Error('network unavailable')));
+    await screen.findByText(/发送结果未知/);
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes retry after the draft is emptied', async () => {
     setup();
     const send = vi.spyOn(api, 'send').mockRejectedValue(new Error('network unavailable'));
     renderApp();
@@ -1657,8 +1765,8 @@ describe('App pending composer mutations', () => {
     expect(send).toHaveBeenCalledTimes(1);
 
     fireEvent.change(input, { target: { value: '' } });
-    await user.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByText('请先填写消息或添加引用，再重试发送。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+    expect(screen.queryByText(/可重试同一草稿/)).toBeNull();
     expect(send).toHaveBeenCalledTimes(1);
   });
 });
@@ -1756,6 +1864,23 @@ describe('App archived workspace deep link', () => {
   });
 });
 
+
+it('只在有后台任务的会话显示一条状态，往返切换不重复', async () => {
+  window.history.replaceState(null, '', '/sessions/s1');
+  mockAppApi({ sessions: [session('s1'), session('s2')], summaries: [summary('s1', '第一项'), summary('s2', '第二项')] });
+  vi.mocked(api.events).mockImplementation(async id => id === 's1' ? [
+    { id: 'background', sequence: 1, timestamp: '', type: 'status', data: { state: 'background_work', count: 1 } }
+  ] : []);
+  renderApp();
+  const sidebar = within(screen.getByRole('complementary', { name: 'Dutydeck 工作台导航' }));
+  await screen.findByText('后台子任务运行中（1）');
+  for (const name of ['第一项', '第二项', '第一项', '第二项']) {
+    await user.click(sidebar.getByRole('button', { name: new RegExp(name) }));
+    await screen.findByRole('heading', { level: 1, name });
+    expect(screen.queryAllByText('后台子任务运行中（1）')).toHaveLength(name === '第一项' ? 1 : 0);
+    expect(screen.getAllByRole('textbox', { name: '消息' })).toHaveLength(1);
+  }
+});
 
 it('places resumed native background lifecycle before the main timeline without repeating it in inspection', async () => {
   window.history.replaceState(null, '', '/sessions/s1');
@@ -2213,6 +2338,24 @@ describe('App shared model draft navigation guard', () => {
 
 
 describe('App plan creation channels', () => {
+  it('先出计划只排队，保留已选技能并提示移除后再发', async () => {
+    window.history.replaceState(null, '', '/sessions/s1');
+    mockAppApi({ sessions: [session('s1', 'thinking')] });
+    updateComposerDraft(composerDraftKey('s1'), { text: 'review', mode: 'interrupt', references: [{ id: 'skill-review', kind: 'skill', label: 'review', value: 'review' }] });
+    const plan = vi.spyOn(api, 'plan').mockResolvedValue({ accepted: true, task: { id: 'plan', sessionId: 's1', prompt: 'review', status: 'queued', createdAt: '', updatedAt: '' } });
+    renderApp();
+    await screen.findByRole('button', { name: '停止当前执行并发送' });
+    await user.click(screen.getByRole('button', { name: '先出计划' }));
+    expect(screen.queryByRole('button', { name: '立即' })).toBeNull();
+    expect(screen.getByText(/先出计划不支持 Skill/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '加入队列' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(screen.getByLabelText('消息'), { key: 'Enter' });
+    expect(plan).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '移除引用 review' }));
+    fireEvent.keyDown(screen.getByLabelText('消息'), { key: 'Enter' });
+    await waitFor(() => expect(plan).toHaveBeenCalledWith('s1', 'review'));
+  });
+
   it('keeps ordinary Web plan creation available', async () => {
     window.history.replaceState(null, '', '/sessions/s1');
     mockAppApi({ sessions: [session('s1')] });

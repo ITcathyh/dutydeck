@@ -73,15 +73,19 @@ describe('injected service logger', () => {
 describe('HTTP API boundary', () => {
   it('reports observed driver support without claiming recovery or attaching a process', async () => {
     const driver = { createTerminalStream: vi.fn(), recover: vi.fn() };
-    const runtime = { getSession: vi.fn(async () => ({ id: 's1', protocol: 'pty-cli' })), getDriver: vi.fn(() => driver), getTerminalDriver: vi.fn() } as any;
+    const runtime = { getSession: vi.fn(async () => ({ id: 's1', protocol: 'pty-cli' })), getDriver: vi.fn(() => driver), supportsSteering: vi.fn(() => true), getTerminalDriver: vi.fn() } as any;
     const app = await buildApp(runtime); apps.push(app);
     const response = await app.inject({ method: 'GET', url: '/api/sessions/s1/capabilities' });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ terminal: 'available', structuredApproval: 'unavailable', turnRecovery: 'unverified' });
+    expect(response.json().steering).toBe('available');
+    expect(runtime.supportsSteering).toHaveBeenCalledWith('s1');
+    runtime.supportsSteering.mockReturnValue(false);
+    expect((await app.inject({ method: 'GET', url: '/api/sessions/s1/capabilities' })).json().steering).toBe('unavailable');
     expect(runtime.getTerminalDriver).not.toHaveBeenCalled();
     expect(driver.createTerminalStream).not.toHaveBeenCalled();
     runtime.getDriver.mockReturnValue(undefined);
-    expect((await app.inject({ method: 'GET', url: '/api/sessions/s1/capabilities' })).json()).toMatchObject({ terminal: 'unverified', structuredApproval: 'unverified' });
+    expect((await app.inject({ method: 'GET', url: '/api/sessions/s1/capabilities' })).json()).toMatchObject({ terminal: 'unverified', structuredApproval: 'unverified', steering: 'unverified' });
     const denied = await buildApp(runtime, { executionPolicy: { authorize: async () => ({ allowed: false, action: 'task.view_result', code: 'forbidden', reason: 'denied', source: 'integration' }) } }); apps.push(denied);
     runtime.getDriver.mockClear();
     expect((await denied.inject({ method: 'GET', url: '/api/sessions/s1/capabilities' })).statusCode).toBe(403);

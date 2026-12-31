@@ -1,6 +1,7 @@
 {
   "name": "codebase",
   "version": "0.1.0",
+  "permissions": { "secrets": ["webhook_secret"] },
   "description": "可配置代码托管主机的流水线与 MR webhook 示例插件。",
   "providers": "index.mjs",
   "userConfig": {

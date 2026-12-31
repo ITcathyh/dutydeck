@@ -120,7 +120,7 @@ async function startNode(main: Main, allow: NodeCapability[] = [], options: { co
   const file = nodeLinkFile(database);
   const link: NodeLink = new NodeLink({ file, installationId: options.installationId ?? 'installation-0001', log, timing: { fileCheckMs: 30, retryMinMs: 20, retryMaxMs: 60, silenceMs: 3_000 } }, () => gate);
   const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version: '1.2.3', config, localUrl: () => local.url, localToken: async () => LOCAL_TOKEN,
-    sessions: { getSession: async id => local.sessions.find(item => item.id === id), listSessions: async () => local.sessions } });
+    sessions: { getAcceptedTaskByKey: () => undefined, getSession: async id => local.sessions.find(item => item.id === id), listSessions: async () => local.sessions } });
   link.start();
   cleanups.push(() => link.stop());
   return { id: readNodeLink(file)!.nodeId, link, file, local, directory, config };

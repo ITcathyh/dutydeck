@@ -165,6 +165,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       deletedScheduleSessions: [...deletedScheduleSessions]
     };
   }, [data]);
+  const latestDeletion = deleting && data?.schedules.find(item => item.id === deleting.id);
   const enablingTarget = enabling ? data?.deliveryTargets?.[enabling.id] : undefined;
   const readOnly = !data || isSessionActionDisabled(session);
   const canManageSchedule = (item: SessionSchedule) => !readOnly || item.mode === 'independent' || Boolean(item.executionContext);
@@ -197,7 +198,8 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       dstPolicy: editing?.dstPolicy ?? { gap: 'skip', overlap: 'first' },
       condition: condition === 'always' ? { kind: 'always' } : { kind: 'ci_new_failure', ...(conditionWorkflow.trim() ? { workflow: conditionWorkflow.trim() } : {}) },
       ...(until.trim() ? { completionCondition: until.trim() } : {}),
-      ...(deadline ? { deadlineAt: resolveScheduleDeadline(deadline, timezone) } : {}),
+      ...(deadline ? { deadlineAt: editing?.deadlineAt && editing.timezone === timezone && deadline === localInputValue(editing.deadlineAt, timezone)
+        ? editing.deadlineAt : resolveScheduleDeadline(deadline, timezone) } : {}),
       ...(template ? { workTemplate: { id: template.slice(0, template.lastIndexOf('@')), version: Number(template.slice(template.lastIndexOf('@') + 1)) } } : {}),
       ...(condition === 'always' && checkCommand.trim() ? { precondition: { command: checkCommand.trim(), timeoutSeconds: Number(checkTimeout) || SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS } } : {})
     };
@@ -338,6 +340,6 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
       </Dialog.Body>}
       <Dialog.Footer><Button data-dialog-initial-focus disabled={toggle.isPending} onClick={() => setEnabling(undefined)}>暂不启用</Button><Button variant="primary" loading={toggle.isPending} disabled={!enabling || !enablingTarget || enablingTarget.kind === 'unavailable' || data?.schedules.find(item => item.id === enabling.id)?.revision !== enabling.revision} onClick={() => { if (enabling) toggle.mutate(enabling); }}>确认启用</Button></Dialog.Footer>
     </Dialog>
-    <ConfirmDialog open={Boolean(deleting)} title="删除定时计划" description={`删除「${deleting?.name ?? ''}」后将停止未来和排队中的计划执行，保留触发记录。正在运行的任务会继续。`} confirmLabel="删除计划" tone="danger" busy={remove.isPending} error={remove.error?.message} onConfirm={() => { if (deleting) remove.mutate(data?.schedules.find(item => item.id === deleting.id) ?? deleting); }} onCancel={() => { if (!remove.isPending) setDeleting(undefined); }}/>
+    <ConfirmDialog open={Boolean(deleting)} title="删除定时计划" description={`${latestDeletion && latestDeletion.revision !== deleting?.revision ? '计划已更新，确认将删除最新版本。' : ''}删除「${latestDeletion?.name ?? deleting?.name ?? ''}」后将停止未来和排队中的计划执行，保留触发记录。正在运行的任务会继续。`} confirmLabel="删除计划" tone="danger" busy={remove.isPending} error={remove.error?.message} onConfirm={() => { if (deleting) remove.mutate(latestDeletion ?? deleting); }} onCancel={() => { if (!remove.isPending) setDeleting(undefined); }}/>
   </section>;
 }

@@ -1084,6 +1084,7 @@ describe('Lark card service', () => {
       userIdType: 'open_id'
     });
     expect(result).toEqual({ invalidUserIdList: [] });
+    expect(fetcher.mock.calls[1]?.[1]?.method).toBe('PATCH');
     expect(fetcher.mock.calls[1]?.[0]).toContain('/open-apis/im/v1/messages/om_target_msg/urgent_app?user_id_type=open_id');
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toEqual({
       user_id_list: ['ou_user_1', 'ou_user_2']

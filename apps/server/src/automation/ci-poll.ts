@@ -39,7 +39,7 @@ export const DEFAULT_POLL_MS = 60_000;
 const runStatuses = new Set(['queued', 'running', 'completed']);
 
 function formatCiPrompt(basePrompt: string, providerName: string, repository: string, headSha: string, runs: CiRun[]): string {
-  const lines = runs.map(run => `- ${run.name.slice(0, 80)}: ${(run.conclusion ?? run.result ?? 'completed').slice(0, 40)} (run ${run.id}, ${run.url.slice(0, 400)})`);
+  const lines = runs.slice(0, 100).map(run => `- ${run.name.slice(0, 80)}: ${(run.conclusion ?? run.result ?? 'completed').slice(0, 40)} (run ${run.id}, ${run.url.slice(0, 400)})`);
   return `${basePrompt}\n\n${providerName} completed for ${repository} at ${headSha}:\n${lines.join('\n')}`;
 }
 
@@ -47,7 +47,7 @@ function formatCiPrompt(basePrompt: string, providerName: string, repository: st
 function normalizeRuns(runs: unknown, headSha: string, completedOnly = false): CiRun[] {
   if (!Array.isArray(runs)) throw new RuntimeError('CI_PROVIDER_RESPONSE_INVALID', 'CI 提供方返回的构建列表格式不正确', 502);
   const latest = new Map<number, CiRun>();
-  for (const value of runs.slice(0, 100) as Array<Partial<CiRun>>) {
+  for (const value of runs as Array<Partial<CiRun>>) {
     if (!value || !Number.isSafeInteger(value.id) || (value.id as number) < 0 || typeof value.name !== 'string' || typeof value.url !== 'string') continue;
     if (typeof value.headSha !== 'string' || value.headSha.toLowerCase() !== headSha || !runStatuses.has(String(value.status))) continue;
     if (completedOnly && value.status !== 'completed') continue;

@@ -24,6 +24,7 @@ function machine(config = memory()) {
       if (!task) tasks.push(task = { id: `t${tasks.length + 1}`, sessionId, key, prompt, status: 'running' });
       return task.id;
     },
+    acceptedTaskId: (sessionId, key) => state.forgotten ? undefined : tasks.find(task => task.sessionId === sessionId && task.key === key)?.id,
     taskStatus: async (_sessionId, taskId) => state.forgotten ? undefined : tasks.find(task => task.id === taskId)?.status
   }, () => state.link);
   return { config, tasks, state, ledger };
@@ -37,6 +38,51 @@ async function mainService(remote: ReturnType<typeof machine>, config = memory()
   const sync = async () => { const asked = queue.unsettled(nodeId); await queue.synced(nodeId, await remote.ledger.outcomes(asked), asked); return asked; };
   return { config, queue, hub, sync, lookup, lookups, submit: (value: NodeDispatchInput) => queue.create(nodeId, value, false) };
 }
+
+it.each([false, true])('checks a dispatch accepted before the receipt was saved after 30 days (missing: %s)', async forgotten => {
+  const remote = machine();
+  const request = { createdAt: new Date().toISOString(), input: input('dispatch-1') };
+  const save = remote.config.set;
+  vi.spyOn(remote.config, 'set').mockImplementationOnce(save).mockRejectedValueOnce(new Error('interrupted'));
+  await expect(remote.ledger.dispatch(request)).rejects.toThrow('interrupted');
+  remote.state.forgotten = forgotten;
+  later(30 * DAY);
+  const outcome = await remote.ledger.dispatch(request);
+  expect(outcome).toMatchObject(forgotten ? { state: 'unknown', error: expect.stringContaining('结果未知') } : { state: 'accepted', taskId: 't1' });
+  expect(remote.tasks).toHaveLength(1);
+});
+
+it('persists expiry when cancellation is the first operation after 30 days offline', async () => {
+  const remote = machine(), main = await mainService(remote);
+  main.hub.isOnline = () => false;
+  await main.queue.create(nodeId, input('dispatch-1'), true);
+  later(30 * DAY);
+  const expired = await main.queue.cancel('dispatch-1');
+  expect(expired).toMatchObject({ state: 'failed', error: expect.stringContaining('没有发出') });
+  const reopened = await mainService(remote, main.config);
+  expect(reopened.queue.get('dispatch-1')).toEqual(expired);
+  expect(await reopened.queue.cancel('dispatch-1')).toEqual(expired);
+  expect(remote.tasks).toHaveLength(0);
+});
+
+it('frees expired offline queue slots but keeps unacknowledged deliveries', async () => {
+  const remote = machine(), main = await mainService(remote);
+  vi.spyOn(main.hub, 'dispatch').mockRejectedValueOnce(new Error('offline'));
+  await main.submit(input('pending-1'));
+  main.hub.isOnline = () => false;
+  const queue = (id: string) => main.queue.create(nodeId, input(id), true);
+  for (let i = 0; i < 49; i++) await queue('dispatch-' + i);
+  await expect(queue('next-task')).rejects.toMatchObject({ code: 'NODE_QUEUE_FULL' });
+  later(30 * DAY);
+  expect(await queue('next-task')).toMatchObject({ state: 'queued' });
+  expect(main.queue.get('pending-1')).toMatchObject({ state: 'delivering' });
+  expect(main.queue.list().find(item => item.id === 'dispatch-0')).toMatchObject({
+    state: 'failed', prompt: 'fix it', updatedAt: new Date().toISOString(), error: expect.stringContaining('没有发出')
+  });
+  expect(await main.queue.lookup('dispatch-0')).toMatchObject({ state: 'failed' });
+  expect(await queue('dispatch-0')).toMatchObject({ state: 'failed' });
+  expect(remote.tasks).toHaveLength(0);
+});
 
 it('never runs a dispatch id again after its details were cleaned up, and still says how it ended', async () => {
   const remote = machine(), main = await mainService(remote);

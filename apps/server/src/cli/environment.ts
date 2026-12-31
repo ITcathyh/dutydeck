@@ -3,7 +3,7 @@ import { loadEnvFile } from 'node:process';
 import { adoptLegacyEnv, migrateLegacyBrandDirs } from './legacy-brand.js';
 
 /** Shared by the public CLI and the internal Agent entry, after internal routing. */
-export function prepareCliEnvironment(isolatedBackupCommand = process.argv[2] === 'backup'): void {
+export function prepareCliEnvironment(isolatedBackupCommand = false): void {
   // 文件不存在是正常的（没有 .env）；存在却读不了/解析失败不能静默，否则配置悄悄失效。
   try { if (!isolatedBackupCommand) loadEnvFile(); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') process.stderr.write(`警告：无法读取 ${process.cwd()}/.env，其中的配置没有生效：${error instanceof Error ? error.message : String(error)}\n`);

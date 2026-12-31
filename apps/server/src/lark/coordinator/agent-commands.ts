@@ -83,13 +83,20 @@ export class LarkAgentCommands {
     }
     // /grant @成员：成员要在用户这条消息里被 @ 过，按名字对上那条提及（命令层只认真实的提及）。
     const mentioned = requested.mentions.filter(mention => mention.openId && mention.openId !== this.state.botOpenId);
-    const missing = request.members?.filter(name => !mentioned.some(mention => mention.name === name)) ?? [];
+    const members = request.members ?? (parsed.name === 'grant' || parsed.name === 'revoke'
+      ? parsed.argsText.split(/\s+(?=@)/).filter(Boolean).map(name => name.replace(/^@/, '')) : []);
+    const missing = members.filter(name => !mentioned.some(mention => mention.name === name));
     if (missing.length) {
       const seen = mentioned.length ? `这条消息 @ 过：${mentioned.map(mention => mention.name).join('、')}` : '这条消息没有 @ 任何成员';
       throw new AgentCommandParamError('INVALID_ARGUMENT', `${missing.join('、')} 没有在用户这条消息里被 @ 过。`, missing.map(name => ({ name: '--member', reason: `${name} 没有在用户这条消息里被 @ 过；${seen}` })),
         '只能操作用户在这条消息里 @ 过的成员；需要的话请用户在消息里 @ 要操作的人。');
     }
-    const mentions = mentioned.filter(mention => parsed.argsText.includes(`@${mention.name}`));
+    const mentions = mentioned.filter(mention => members.includes(mention.name));
+    for (const name of members) {
+      if (new Set(mentions.filter(mention => mention.name === name).map(mention => mention.openId)).size > 1) {
+        throw new AgentCommandParamError('INVALID_ARGUMENT', `消息里有多位成员叫 ${name}，请单独 @ 要操作的人。`, [{ name: '--member', reason: '同名成员无法区分' }]);
+      }
+    }
     const confirmSummary = `${notice ? `${notice}\n\n` : ''}${agentCommandConfirmSummary(summary, parsed.raw)}`;
     if (request.dryRun) {
       const route = routeLarkCommand(parsed.raw, { capabilities: this.calls.larkRouteCapabilities(), operator: { kind: 'user', allowlisted: true } });
@@ -107,7 +114,7 @@ export class LarkAgentCommands {
       // 回执挂在请求消息下；去重键按命令区分，同一轮代发 /help 1 和 /help 2 各回一张卡。
       const replyKey = createHash('sha256').update(`${requested.messageId}\n${parsed.raw}`).digest('hex').slice(0, 24);
       const receipts: LarkCommandReceipts = { capture: false, cards: [], ...(notice ? { notice } : {}) };
-      await this.runAgentCommand({ ...this.agentCommandEvent(config, { ...place, messageId: requested.messageId }, request.actorId, parsed.raw, mentions), replyKey }, config, parsed.raw, scopeId, undefined, receipts);
+      await this.runAgentCommand({ ...this.agentCommandEvent(config, { ...place, messageId: requested.messageId }, request.actorId, parsed.raw, mentions), agentAction: request.action, replyKey }, config, parsed.raw, scopeId, undefined, receipts);
       if (requireDelivery && receipts.deliveryFailed) throw new RuntimeError('AGENT_COMMAND_CARD_FAILED', '确认卡或回执没发出去。', 502);
       if (!request.action) return { executed: true, message: '已执行，结果卡已发到对话里。不用复述卡片内容，也不要让用户再发命令。' };
       // dutydeck agent 这里只有自己发确认卡的命令（/pr、/repair）：卡没发成就如实报错。

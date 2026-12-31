@@ -846,7 +846,14 @@ export class DutydeckRuntime {
     }
     return visible;
   }
-  getInboxTasks(id: string) { return this.repos.tasks.getInboxTasks?.(id) ?? this.getTasks(id); }
+  async getInboxTasks(id: string) {
+    const tasks = await (this.repos.tasks.getInboxTasks?.(id) ?? this.getTasks(id));
+    return tasks.map(task => {
+      if (task.status !== 'reconcile_required' || this.repos.execution.authority() !== 'ledger_v1') return task;
+      const attempt = this.repos.execution.getTaskExecutionState(task.id)?.currentAttempt;
+      return attempt?.state === 'settled' && attempt.outcome === 'unknown' ? { ...task, resolvedUnknown: true } : task;
+    });
+  }
   getQueueTaskStates(sessionId: string, taskId?: string) {
     return this.repos.tasks.listQueueTaskStates?.(sessionId, taskId) ?? this.getTasks(sessionId);
   }

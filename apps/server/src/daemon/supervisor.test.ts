@@ -50,7 +50,7 @@ describe('systemd 托管下的 stop / restart / start 路由', () => {
     vi.stubEnv('HOME', tmp);
     expectOwnDaemonDir(tmp);
     // 这些用例不关心 drain：默认活动接口报告 0 个任务，且不发起真实网络请求。
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ runningTasks: 0 }) })));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ runningTasks: 0, ok: true, ready: true }) })));
   });
 
   afterEach(async () => {

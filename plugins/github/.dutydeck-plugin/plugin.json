@@ -1,6 +1,7 @@
 {
   "name": "github",
   "version": "0.1.0",
+  "permissions": { "secrets": ["token", "webhook_secret"] },
   "description": "GitHub Actions 构建状态与失败日志、Pull Request 创建与评论、GitHub webhook（X-Hub-Signature-256）。",
   "providers": "index.mjs",
   "userConfig": {

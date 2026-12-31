@@ -897,10 +897,13 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     addBlocker(blockers, 'sqlite_online_backup_required', 'artifact', 'Use SQLite online backup before including feedback history in a private archive.', opaqueRef('artifact', key, sqlitePath));
   }
 
+  let roles = 0, connectors = 0;
   for (const directoryName of ['roles', 'team-roles', 'role-profiles', 'connectors']) {
     const path = join(dataPath, directoryName);
     if (!await pathExists(path)) continue;
     const entries = await safeDirectoryEntries(path, opaqueRef('path', key, path));
+    if (directoryName === 'connectors') connectors = entries.length;
+    else roles += entries.length;
     if (entries.length > 0) addBlocker(blockers, `${directoryName.replaceAll('-', '_')}_unsupported`, 'artifact', 'Archive and explicitly model this capability before future staging.', opaqueRef('artifact', key, path));
   }
 
@@ -947,7 +950,6 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     });
   }
 
-  const roles = artifacts.filter(item => ['roles', 'team_roles', 'role_profiles'].includes(item.kind)).length;
   const unknownArtifacts = artifacts.filter(item => item.disposition === 'blocked_unknown').length;
   const enabledSchedules = schedules.filter(item => item.source_enabled).length;
   const summary: LegacyImportSummary = {
@@ -962,7 +964,7 @@ export async function discoverLegacySource(options: DiscoverLegacyOptions): Prom
     active_topic_records: activeTopics,
     workflow_drafts: workflowDrafts,
     roles,
-    connectors: 0,
+    connectors,
     plugins,
     unknown_artifacts: unknownArtifacts,
     unknown_config_fields: unknownConfigFields,

@@ -36,7 +36,7 @@ export const useBusySendDefault = () => useSyncExternalStore(subscribe, readBusy
 /** 草稿里选过的方式优先，否则用默认；当前 Agent 插不了话时改为排队，先出计划的消息也只能排队。 */
 export function effectiveSendMode(draft: ComposerDraft, preferred: BusySendDefault, steerable: boolean): { mode: SendMode; steerUnavailable: boolean } {
   const chosen = draft.followDefault ? preferred : draft.mode;
-  if (chosen === 'steer' && draft.planFirst) return { mode: 'queue', steerUnavailable: false };
+  if (draft.planFirst) return { mode: 'queue', steerUnavailable: false };
   const steerUnavailable = chosen === 'steer' && !steerable;
   return { mode: steerUnavailable ? 'queue' : chosen, steerUnavailable };
 }

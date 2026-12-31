@@ -227,7 +227,9 @@ it('reuses a UUID for the same unknown queue submission, including a no-op mode 
   await screen.findByRole('button', { name: '重试' });
   expect(sendBodies).toHaveLength(4);
   fireEvent.change(input, { target: { value: 'after editing' } });
-  await userEvent.click(screen.getByRole('button', { name: '重试' }));
+  expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  expect(sendBodies).toHaveLength(4);
+  await userEvent.click(submit());
   await waitFor(() => expect(sendBodies).toHaveLength(5));
   await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(''));
   expect(sendBodies[4]?.prompt).toBe('after editing');
@@ -344,10 +346,22 @@ it('does not generate a retry key or automatically retry steer after an unknown 
 vi.mock('../api/skills', async () => { const { api } = await import('../api'); return { fetchSkillCatalog: async (...args: Parameters<typeof api.skills>) => ({ skills: await api.skills(...args), diagnostics: [], partial: false }) }; });
 
 it.each([
-  ['acp', 'steer', '立即插话'],
-  ['pty-cli', 'queue', '加入队列']
-] as const)('applies the remembered 插话 default for a %s agent', async (protocol, mode, label) => {
+  ['acp', undefined, 'steer', '立即插话'],
+  ['pty-cli', undefined, 'queue', '加入队列'],
+  ['acp', 'pending', 'steer', '立即插话'],
+  ['pty-cli', 'pending', 'queue', '加入队列'],
+  ['acp', 'failed', 'steer', '立即插话'],
+  ['pty-cli', 'failed', 'queue', '加入队列'],
+  ['acp', 'unverified', 'steer', '立即插话'],
+  ['pty-cli', 'unverified', 'queue', '加入队列'],
+  ['pty-cli', 'available', 'steer', '立即插话'],
+  ['acp', 'unavailable', 'queue', '加入队列']
+] as const)('applies the remembered 插话 default for a %s agent with steering %s', async (protocol, steering, mode, label) => {
   unrelatedApi();
+  const capabilities = await api.sessionCapabilities('s1');
+  if (steering === 'pending') vi.mocked(api.sessionCapabilities).mockImplementation(() => new Promise(() => {}));
+  else if (steering === 'failed') vi.mocked(api.sessionCapabilities).mockRejectedValue(new Error('offline'));
+  else vi.mocked(api.sessionCapabilities).mockResolvedValue({ ...capabilities, protocol, steering });
   vi.spyOn(api, 'agents').mockResolvedValue([{ id: 'codex', name: 'Codex', protocol, permissionMode: 'full-trust' }]);
   localStorage.setItem('dutydeck.send-default', 'steer');
   window.history.replaceState(null, '', '/sessions/s1');
@@ -366,7 +380,7 @@ it.each([
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><App/></QueryClientProvider>);
   const input = await screen.findByRole('textbox', { name: '消息' });
-  await waitFor(() => expect(client!.isFetching()).toBe(0));
+  await waitFor(() => expect(client!.isFetching()).toBe(steering === 'pending' ? 1 : 0));
   fireEvent.change(input, { target: { value: queued.prompt } });
   expect(screen.queryByText(/当前 Agent 不支持插话/) !== null).toBe(mode === 'queue');
   await userEvent.click(screen.getByRole('button', { name: label }));

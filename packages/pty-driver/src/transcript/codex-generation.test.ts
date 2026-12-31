@@ -37,6 +37,20 @@ function fixture() {
   };
   return { dir, root, segment, source, index };
 }
+it.each(['question', 'another'])('keeps only the completed turn when the terminal submits %s', async message => {
+  const h = fixture(), path = h.segment('20'), source = h.source(), events: NormalizedDriverEvent[] = [];
+  source.onEvent(event => events.push(event)); await flush(source);
+  const receipt = source.waitForInput('question', new AbortController().signal);
+  appendFileSync(path, input() + final()); await flush(source); await receipt;
+  expect(source.hasTurnTerminal()).toBe(true);
+  appendFileSync(path, input('next').replace('question', message)
+    + line({ type: 'event_msg', payload: { type: 'agent_message', message: 'next answer' } })
+    + record('task_complete', { last_agent_message: 'next answer' }, 'next'));
+  await flush(source);
+  expect(source.hasTurnTerminal()).toBe(true);
+  expect(events.filter(event => event.type === 'text').map(event => event.data.text)).toEqual(['相同回复']);
+});
+
 it('selects verified same-session generations by filename creation order rather than touched canonical mtime', () => {
   const h = fixture(), old = h.segment('20'), next = h.segment('21', `_${gen}`);
   utimesSync(old, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));

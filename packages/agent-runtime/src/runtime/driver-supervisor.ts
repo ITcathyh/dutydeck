@@ -354,7 +354,7 @@ export class DriverSupervisor {
     const pending = this.stopRuns.get(id);
     if (pending) { if (cancelQueue) this.stopIntents.get(id)!.cancelQueue = true; if (actor) this.stopIntents.get(id)!.actor = actor; return pending; }
     const intent = { cancelQueue, actor };  this.stopIntents.set(id, intent);
-    const token = this.mutations.attempts.get(id), ref = token && this.mutations.attemptRefs.get(token);
+    const token = this.mutations.attempts.get(id), registered = token && this.mutations.attemptRefs.get(token);
     const driver = this.drivers.get(id) ?? this.stops.driver(id)?.driver;
     const exitDrain = this.deps.registry.method(driver, 'drainExitedOutput')?.();
     const run = this.mutations.run(undefined, async () => {
@@ -375,6 +375,9 @@ export class DriverSupervisor {
           const session = await this.deps.repos.sessions.get(id);
           if (session) for (const committed of this.deps.bound().cancelCapacityRetries(this.deps.fence(session), 'session_stopped_capacity_retry')) this.deps.wake(committed);
         }
+        // A superseded lifecycle may have released the in-memory turn before stop reached us.
+        const running = !registered && intent.cancelQueue && this.deps.repos.execution.getUnresolvedTasks(id).find(task => task.status === 'running');
+        const ref = registered ?? (running && this.deps.repos.execution.getTaskExecutionState(running.id)?.currentAttempt);
         if (ref) {
           const attempt = this.deps.repos.execution.getAttempt(ref);
           if (attempt && !['settled', 'suspended'].includes(attempt.state)) {

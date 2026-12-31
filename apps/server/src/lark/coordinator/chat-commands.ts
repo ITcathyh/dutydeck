@@ -537,11 +537,11 @@ export class LarkChatCommands {
     else lines.push('**运行状态**：会话记录已不存在，发送新的请求会开启新会话。');
     if (this.state.runtime.getTasks) {
       try {
-        const tasks = await this.state.runtime.getTasks(sessionId);
+        const tasks = await (this.state.runtime.getInboxTasks?.(sessionId) ?? this.state.runtime.getTasks(sessionId));
         const queued = tasks.filter(task => task.status === 'queued').length;
         const running = tasks.filter(task => task.status === 'running').length;
         // 排队运行数与待执行指令数是两个口径，必须分开表达，不混用。
-        const unresolved = tasks.filter(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status));
+        const unresolved = tasks.filter(task => ['reconcile_required', 'legacy_unresolved'].includes(task.status) && !('resolvedUnknown' in task && task.resolvedUnknown));
         const approval = queued ? await this.approvalBlock(config.appId, sessionId) : undefined;
         lines.push(`**执行中的运行**：${running} 个　**待执行指令**：${queued} 条${approval ? '（被审批阻塞）' : ''}　**需要核对**：${unresolved.length} 条`);
         if (approval) {

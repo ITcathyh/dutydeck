@@ -36,6 +36,20 @@ async function cli(directory: string, name: string, delaySeconds = 0) {
 }
 const invocations = async (path: string) => (await readFile(`${path}.log`, 'utf8').catch(() => '')).split('\n').filter(Boolean);
 
+it('refreshes missing ACP and terminal versions on the next successful scan', async () => {
+  const directory = await fixtureDirectory();
+  const codex = join(directory, 'custom-codex');
+  await writeFile(codex, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  vi.stubEnv('PATH', '');
+  vi.resetModules();
+  const { loadConfigWithDiagnosticsAsync } = await import('./index.js');
+  const load = () => loadConfigWithDiagnosticsAsync({ CODEX_PATH: codex, DUTYDECK_DEFAULT_CWD: directory }, PTY_AGENT_CONTRIBUTIONS);
+  expect((await load()).config.agents.find(agent => agent.id === 'codex')?.version).toBeUndefined();
+  await cli(directory, 'custom-codex');
+  const agents = (await load()).config.agents;
+  for (const id of ['codex', 'codex-cli', 'codex-acp']) expect(agents.find(agent => agent.id === id)?.version).toBe('custom-codex 1.2.3');
+});
+
 it('probes a CLI shared by ACP and terminal entries once per process', async () => {
   const directory = await fixtureDirectory();
   const codex = await cli(directory, 'custom-codex');

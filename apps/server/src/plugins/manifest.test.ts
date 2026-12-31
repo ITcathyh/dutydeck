@@ -18,6 +18,11 @@ describe('loadPluginDirectory', () => {
   beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'dutydeck-plugin-manifest-')); });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it.each(['plugins/codebase', 'plugins/github', 'examples/plugins/fake-ticket', 'examples/plugins/private-export'])('passes strict inspection for %s', async path => {
+    const plugin = await loadPluginDirectory(resolve(import.meta.dirname, '../../../..', path));
+    expect(await strictPluginIssues(plugin)).toEqual([]);
+  });
+
   it('loads the hello example with one command, one trigger and one hook', async () => {
     const plugin = await loadPluginDirectory(examplePlugin);
     expect(plugin.manifest.name).toBe('hello');

@@ -52,8 +52,15 @@ export class NodeDispatchQueue {
     const run = this.saving.then(async () => {
       const cutoff = Date.now() - DISPATCH_RETENTION_MS;
       const expired = (item: StoredDispatch) => settled(item) && Date.parse(item.updatedAt) <= cutoff;
-      const draft = structuredClone(this.items).filter(item => !expired(item));
-      for (const { prompt: _prompt, input: _input, ...item } of this.items.filter(expired)) await this.config.set(ARCHIVE_PREFIX + item.id, JSON.stringify(item));
+      const current = structuredClone(this.items);
+      for (const item of current) {
+        if (item.state !== 'queued' || Date.parse(item.createdAt) > cutoff) continue;
+        item.state = 'failed';
+        item.updatedAt = new Date().toISOString();
+        item.error = '这项任务等待超过 30 天，没有发出。';
+      }
+      const draft = current.filter(item => !expired(item));
+      for (const { prompt: _prompt, input: _input, ...item } of current.filter(expired)) await this.config.set(ARCHIVE_PREFIX + item.id, JSON.stringify(item));
       const result = await change(draft);
       await this.config.set(DISPATCHES_KEY, JSON.stringify({ version: 1, dispatches: draft }));
       this.items = draft;
@@ -121,7 +128,8 @@ export class NodeDispatchQueue {
     await this.update(async items => {
       const item = items.find(candidate => candidate.id === id) ?? await this.archived(id);
       if (!item) throw new RuntimeError('NODE_DISPATCH_NOT_FOUND', '没有这条派活记录。', 404);
-      if (item.state === 'cancelled') return;
+      // 过期的排队任务仍保留原始输入，已收到远端结果的任务会清掉它。
+      if (item.state === 'cancelled' || (item.state === 'failed' && item.input)) return;
       if (item.state !== 'queued' || this.sending.has(id)) throw new RuntimeError('NODE_DISPATCH_ALREADY_SENT', '这项任务已经发给那台机器，不能在这里取消。请打开对应会话停止它。', 409);
       item.state = 'cancelled';
       item.updatedAt = new Date().toISOString();

@@ -608,7 +608,7 @@ export class LarkCardService {
     const payload = await this.request(
       `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/urgent_app?user_id_type=${encodeURIComponent(userIdType)}`,
       {
-        method: 'POST',
+        method: 'PATCH',
         body: { user_id_list: userIdList }
       }
     );

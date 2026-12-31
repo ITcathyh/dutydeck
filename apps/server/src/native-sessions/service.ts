@@ -214,19 +214,25 @@ export class NativeSessionImports {
     const { entries, partial, mixed } = tail;
     const messages: ImportedSessionHistory['messages'] = [];
     let complete = !partial;
-    const add = (role: 'user' | 'assistant', text: string) => {
+    let previousSource: string | undefined;
+    const add = (role: 'user' | 'assistant', text: string, source: string) => {
       const value = text.trim();
       // Codex 会把同一段话分别记进模型记录和界面事件。
-      if (!value || messages.slice(-2).some(message => message.role === role && message.text === value.slice(0, HISTORY_TEXT))) return;
+      if (!value) return;
+      const previous = messages.at(-1);
       if (value.length > HISTORY_TEXT) complete = false;
-      messages.push({ role, text: value.slice(0, HISTORY_TEXT) });
+      const shown = value.slice(0, HISTORY_TEXT);
+      if (binding.client === 'codex' && previousSource && previousSource !== source && previous?.role === role && previous.text === shown) return;
+      previousSource = source;
+      messages.push({ role, text: shown });
     };
     for (const entry of entries) {
       if (entry.isSidechain === true) continue;
+      if (entry.type === 'event_msg' && entry.payload?.type === 'task_started') previousSource = undefined;
       const input = binding.client === 'claude' ? claudeInputText(entry) : codexInputText(entry);
-      if (input !== undefined) { if (!isNativeScaffolding(input) && !lastCodexSessionMarker(input)) add('user', input); continue; }
+      if (input !== undefined) { if (!isNativeScaffolding(input) && !lastCodexSessionMarker(input)) add('user', input, entry.type); continue; }
       const events = binding.client === 'claude' ? mapClaudeEntry(entry) : mapCodexEntry(entry);
-      for (const event of events ?? []) if (event.type === 'text' && typeof event.data?.text === 'string') add('assistant', event.data.text);
+      for (const event of events ?? []) if (event.type === 'text' && typeof event.data?.text === 'string') add('assistant', event.data.text, entry.type);
     }
     if (messages.length > HISTORY_MESSAGES) complete = false;
     return { client: binding.client, messages: messages.slice(-HISTORY_MESSAGES), complete, ...(mixed ? { mixed: true } : {}) };

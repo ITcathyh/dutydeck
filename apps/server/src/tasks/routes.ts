@@ -26,10 +26,12 @@ export function taskWaiting(permissions: PermissionRequestData[], asks: RelayAsk
 export function taskRows(runtime: DutydeckRuntime, sessionId: string) {
   return runtime.getInboxTasks?.(sessionId) ?? runtime.getTasks?.(sessionId);
 }
+const needsReview = (task: PublicTaskRecord & { resolvedUnknown?: boolean }) =>
+  !task.resolvedUnknown && ['reconcile_required', 'legacy_unresolved'].includes(task.status);
 export function taskStatus(session: Session, tasks: PublicTaskRecord[], waiting: unknown[]): string {
   if (waiting.length) return 'waiting';
   if (session.archivedAt || session.state === 'stopped') return 'stopped';
-  if (tasks.some(t => ['reconcile_required', 'legacy_unresolved'].includes(t.status))) return 'unknown';
+  if (tasks.some(needsReview)) return 'unknown';
   if (tasks.some(t => t.status === 'running') || ['thinking', 'running_tool', 'starting', 'interrupting'].includes(session.state)) return 'running';
   if (tasks.some(t => t.status === 'queued')) return 'queued';
   const latest = tasks.at(-1)?.status ?? session.state;
@@ -160,7 +162,7 @@ export function registerTaskRoutes(app: FastifyInstance, runtime: DutydeckRuntim
           || !z.string().datetime({ offset: true }).safeParse(updatedAt).success || !Number.isFinite(completedAt) || completedAt > now || completedAt < now - 24 * 60 * 60 * 1000) return undefined;
       }
       const title = session.name || records[0]?.prompt.slice(0, 80) || session.id;
-      const mutable = !session.archivedAt && session.source !== 'work_item' && session.state !== 'stopped' && !records.some(t => ['reconcile_required', 'legacy_unresolved'].includes(t.status));
+      const mutable = !session.archivedAt && session.source !== 'work_item' && session.state !== 'stopped' && !records.some(needsReview);
       return { session, title, mutable, latestTaskId: records.at(-1)?.id, waiting, status, updatedAt };
     })).filter(candidate => candidate !== undefined);
     if (recent) candidates.sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done') || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.updatedAt.localeCompare(a.updatedAt));

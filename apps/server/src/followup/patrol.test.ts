@@ -416,6 +416,22 @@ describe('负责人和收件人', () => {
     const directs = h.messages.filter(card => card.kind === 'direct'); expect(directs.map(card => [card.to, card.entries.map(entry => entry.key)])).toEqual(expect.arrayContaining([[{ openId: bob }, ['item:same']], [{ openId: alice }, ['item:named']]])); expect(directs).toHaveLength(2);
     expect(h.messages.at(-1)!.tail.join()).toMatch(/待办 clash.*不是同一个人.*`u_9`/);
   });
+  it.each([2, 3])('一张卡记完第 %i 条后重启，已记过的提醒不再计数', async count => {
+    const h = setup();
+    await h.live(); h.clear();
+    h.data.items = ['a', 'b', 'c'].map(id => h.item(id));
+    let stop!: () => void;
+    const stopped = new Promise<void>(resolve => { stop = resolve; });
+    const save = h.store.setTrack.bind(h.store);
+    const spy = vi.spyOn(h.store, 'setTrack').mockImplementation(async (...args) => {
+      await save(...args);
+      if (--count === 0) { stop(); await new Promise(() => undefined); }
+    });
+    void h.week(1); await stopped; spy.mockRestore();
+    h.restart(); h.clock.now += 60_000; await h.tick();
+    expect(h.messages.filter(card => card.kind === 'direct')).toHaveLength(1);
+    expect([...(await h.store.tracks(scope, 't1')).values()].map(track => track.unanswered)).toEqual([1, 1, 1]);
+  });
   it('发到一半重启后，已经退群的人不再收到；查不到时留着下次再发', async () => {
     const h = setup(); h.data.items = [h.item('a'), h.item('c', { owner: { id: 'bob' } })]; await h.live(); h.clear();
     h.data.items = [h.item('a'), h.item('c', { owner: { id: 'bob' } })];

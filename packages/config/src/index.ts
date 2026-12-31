@@ -96,7 +96,7 @@ const scannedBuiltinAgents = new Map<string, Array<Omit<AgentConfig, 'cwd'>>>();
 const scanBuiltinAgents = (env: NodeJS.ProcessEnv, readVersion: ReadVersion) => {
   const cacheKey = env.CODEX_PATH ?? '';
   const cached = scannedBuiltinAgents.get(cacheKey);
-  if (cached) return cached;
+  if (cached?.every(agent => agent.version !== undefined)) return cached;
   const agents = builtinAcpAgents().flatMap(({ id, argv }) => {
     const detail = agentDetails[id];
     const command = builtinProbeCommand(id, env);
@@ -138,7 +138,7 @@ const scanPtyContribution = (contribution: PtyAgentContribution, env: NodeJS.Pro
 const scanPtyAgents = (contributions: PtyAgentContribution[], env: NodeJS.ProcessEnv, readVersion: ReadVersion): Array<Omit<AgentConfig, 'cwd'>> => {
   const cacheKey = JSON.stringify([contributions, env.CODEX_PATH]);
   const cached = scannedPtyAgents.get(cacheKey);
-  const entries = contributions.map((contribution, index) => cached?.[index] ?? scanPtyContribution(contribution, env, readVersion));
+  const entries = contributions.map((contribution, index) => cached?.[index]?.version !== undefined ? cached[index] : scanPtyContribution(contribution, env, readVersion));
   scannedPtyAgents.set(cacheKey, entries);
   return entries.filter((entry): entry is Omit<AgentConfig, 'cwd'> => entry !== undefined);
 };

@@ -1,9 +1,10 @@
+import { currentInstance } from '../lib/instance';
 import { api, type AgentModel, type AgentModelsResult } from '../api';
 
 type ModelCacheStorage = Pick<Storage, 'getItem' | 'setItem'>;
 type CachedAgentModels = { savedAt: number; value: AgentModelsResult };
 
-const CACHE_PREFIX = 'dutydeck.agent_models.v1';
+const cachePrefix = (agentId: string) => `dutydeck.agent_models.v2:${currentInstance() ?? '@local'}:${encodeURIComponent(agentId)}:`;
 const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 
 const browserStorage = (): ModelCacheStorage | undefined => {
@@ -11,7 +12,7 @@ const browserStorage = (): ModelCacheStorage | undefined => {
   catch { return undefined; }
 };
 
-const cacheKey = (agentId: string, model?: string) => `${CACHE_PREFIX}:${encodeURIComponent(agentId)}:${encodeURIComponent(model ?? '')}`;
+const cacheKey = (agentId: string, model?: string) => `${cachePrefix(agentId)}${encodeURIComponent(model ?? '')}`;
 
 const validOptions = (value: unknown): value is AgentModel[] => Array.isArray(value) && value.every(option => option && typeof option === 'object' && typeof (option as AgentModel).id === 'string' && typeof (option as AgentModel).name === 'string');
 
@@ -52,7 +53,7 @@ export async function loadAgentModels(agentId: string, model?: string, refresh =
 export function clearCachedAgentModels(agentId: string): void {
   try {
     const storage = window.localStorage;
-    const prefix = `${CACHE_PREFIX}:${encodeURIComponent(agentId)}:`;
+    const prefix = cachePrefix(agentId);
     for (let index = storage.length - 1; index >= 0; index--) {
       const key = storage.key(index);
       if (key?.startsWith(prefix)) storage.removeItem(key);

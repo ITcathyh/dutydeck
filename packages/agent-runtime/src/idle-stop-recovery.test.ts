@@ -17,6 +17,7 @@ function runtimeFor(repos: ReturnType<typeof createRepositories>, state: { exite
   const log = { warn: vi.fn(), info: vi.fn() }, notices: SessionNotice[] = [], drivers: AgentDriver[] = [];
   const runtime = new DutydeckRuntime(repos, {
     providers: defaultDriverProviders(),
+    resolveRiskPolicy: async (id, policy) => policy?.approvalRequestId === 'approved' ? { ...policy, approvedAttempt: runtime.getActiveTaskContext(id)?.attemptId } : policy,
     cleanupIntervalMs: 0, driverIdleTimeoutMs: 10, log, onSessionNotice: (_session, notice) => { notices.push(notice); },
     probe: () => ({ protocol: 'acp', available: true, pause: false, resume: true }),
     driverFactory: (_agent, _protocol, emit) => {
@@ -42,6 +43,25 @@ async function fixture() {
   return { ...h, repos, state, session };
 }
 const warned = (log: { warn: ReturnType<typeof vi.fn> }, code: string) => log.warn.mock.calls.filter(([data]) => data.code === code);
+
+it('yields to timers while an approved continuation waits for background work', async () => {
+  const { runtime, repos, session: { id }, drivers, state } = await fixture();
+  state.exited = true;
+  const driver = drivers[0]!;
+  driver.isIdle = () => true;
+  let checks = 0, busy = false;
+  driver.backgroundWorkCleared = () => !busy || ++checks > 10;
+  await vi.waitFor(async () => expect(await runtime.riskContinuationReady(id)).toBe(true));
+  busy = true;
+  const policy = { enabled: true, authorized: false, approvalRequestId: 'approved', pattern: 'publish' };
+  const task = await runtime.dispatch(id, 'continue', 'queue', 'continue', policy);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(checks).toBeGreaterThan(0);
+  expect(checks).toBeLessThan(10);
+  expect(repos.execution.getTaskExecution(task.id)?.task.status).toBe('queued');
+  busy = false;
+  await vi.waitFor(() => expect(repos.execution.getTaskExecution(task.id)?.task.status).toBe('completed'), { timeout: 5000 });
+});
 
 it('keeps risk approval waiting when idle retirement cannot confirm process exit', async () => {
   const h = await fixture();

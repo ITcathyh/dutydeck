@@ -206,7 +206,7 @@ export class SessionStream {
       this.watchdog = this.setTimeoutFn(watch, SSE_WATCHDOG_TICK_MS);
       this.onStatus('open');
     };
-    source.onerror = () => { if (current()) this.reconnect(); };
+    source.onerror = event => { if (current() && !(event instanceof MessageEvent)) this.reconnect(); };
     source.addEventListener('heartbeat', message => {
       if (!current()) return;
       try {

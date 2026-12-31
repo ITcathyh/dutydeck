@@ -166,11 +166,7 @@ export class LarkUrgentManager {
       // 6. 执行出站应用内加急（失败兜底，绝不抛出）
       this.pendingUrgencies.set(record.id, chatId);
       try {
-        await this.service.urgentApp({
-          messageId: record.cardId,
-          userIdList: [targetUserId],
-          userIdType: 'open_id'
-        });
+        await this.urge(record.cardId, targetUserId);
 
         // 记录频率与去重状态
         // await 期间其他扫描可能替换历史数组，必须写回当前 Map 中的窗口。
@@ -232,7 +228,7 @@ export class LarkUrgentManager {
     }
     this.pendingUrgencies.set(notice.id, notice.chatId);
     try {
-      await this.service.urgentApp({ messageId: notice.messageId, userIdList: [notice.targetUserId], userIdType: 'open_id' });
+      await this.urge(notice.messageId, notice.targetUserId);
     } catch (error) {
       this.log?.warn?.({ error, noticeId: notice.id, messageId: notice.messageId }, '飞书卡片应用内加急失败，不影响主任务');
       return 'failed';
@@ -244,5 +240,10 @@ export class LarkUrgentManager {
     this.chatUrgentHistory.set(notice.chatId, completedHistory);
     this.urgedIds.add(notice.id);
     return 'urged';
+  }
+
+  private async urge(messageId: string, target: string) {
+    const result = await this.service.urgentApp({ messageId, userIdList: [target], userIdType: 'open_id' });
+    if (result.invalidUserIdList.includes(target)) throw new Error('加急接收人无效');
   }
 }

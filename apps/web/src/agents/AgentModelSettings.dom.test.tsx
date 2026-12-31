@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { agentModelSettingsApi } from '../api';
-import { writeCachedAgentModels, readCachedAgentModels } from './model-cache';
+import { agentModelsQueryKey, writeCachedAgentModels, readCachedAgentModels } from './model-cache';
 import { AgentModelSettings } from './AgentModelSettings';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
@@ -13,7 +13,7 @@ it('saves service settings, retains a blank key, clears keys and invalidates mod
   vi.spyOn(agentModelSettingsApi, 'get').mockResolvedValue(state);
   const set = vi.spyOn(agentModelSettingsApi, 'set').mockImplementation(async (_id, patch) => ({ ...state, ...patch, hasApiKey: !patch.clearApiKey }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(['agent-models', 'claude', 'old'], { models: [{ id: 'old', name: 'Old' }] });
+  client.setQueryData(agentModelsQueryKey('claude', 'old'), { models: [{ id: 'old', name: 'Old' }] });
   writeCachedAgentModels('claude', 'old', { models: [{ id: 'old', name: 'Old' }], reasoningEfforts: [] });
   render(<QueryClientProvider client={client}><AgentModelSettings agentId="claude"/></QueryClientProvider>);
   await user.click(screen.getByText('模型服务配置'));
@@ -24,7 +24,7 @@ it('saves service settings, retains a blank key, clears keys and invalidates mod
   await user.click(screen.getByRole('button', { name: '保存模型配置' }));
   await waitFor(() => expect(set).toHaveBeenCalledWith('claude', { baseUrl: 'https://new.example', authMode: 'api-key' }));
   await screen.findByRole('status');
-  expect(readCachedAgentModels('claude', 'old')).toBeUndefined(); expect(client.getQueryData(['agent-models', 'claude', 'old'])).toBeUndefined();
+  expect(readCachedAgentModels('claude', 'old')).toBeUndefined(); expect(client.getQueryData(agentModelsQueryKey('claude', 'old'))).toBeUndefined();
   await user.type(key, 'SECRET_CANARY'); await user.click(screen.getByRole('button', { name: '保存模型配置' }));
   await waitFor(() => expect(set).toHaveBeenLastCalledWith('claude', { apiKey: 'SECRET_CANARY', clearApiKey: false }));
   await waitFor(() => expect((key as HTMLInputElement).value).toBe(''));
@@ -42,7 +42,7 @@ it('saves only the selected bot account inside an outer form, reports unsaved ch
   const submit = vi.fn(event => event.preventDefault()), dirty = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const shared = { models: [{ id: 'shared', name: 'Shared' }], reasoningEfforts: [] };
-  client.setQueryData(['agent-models', 'claude', 'shared'], shared);
+  client.setQueryData(agentModelsQueryKey('claude', 'shared'), shared);
   writeCachedAgentModels('claude', 'shared', shared);
   render(<QueryClientProvider client={client}><form onSubmit={submit}><AgentModelSettings agentId="claude" botAppId="cli_a" onDirtyChange={dirty}/></form></QueryClientProvider>);
   await user.click(screen.getByText('模型服务配置'));
@@ -58,6 +58,6 @@ it('saves only the selected bot account inside an outer form, reports unsaved ch
   await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false, false));
   expect(submit).not.toHaveBeenCalled();
   expect(readCachedAgentModels('claude', 'shared')).toEqual(shared);
-  expect(client.getQueryData(['agent-models', 'claude', 'shared'])).toEqual(shared);
+  expect(client.getQueryData(agentModelsQueryKey('claude', 'shared'))).toEqual(shared);
   expect(document.body.textContent).not.toContain('BOT_UI_CANARY');
 });

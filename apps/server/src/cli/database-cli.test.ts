@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,18 @@ describe('database-cli', () => {
   let storageBundle: string;
   beforeAll(async () => { storageBundle = await storage.path(); }, 60_000);
   afterAll(() => storage.cleanup());
+
+  it.each([true, false])('backup preserves the original database with --database first: %s', async first => {
+    const root = tempDir();
+    mkdirSync(join(root, '.dockmux'));
+    const db = join(root, '.dockmux', 'state.db');
+    writeFileSync(db, '');
+    const args = first ? ['--database', db, 'backup', 'create'] : ['backup', 'create', '--database', db];
+    const child = spawnSync(process.execPath, [await bundledCli(), ...args, '--help'], { cwd: root, env: { HOME: root }, encoding: 'utf8' });
+    expect(child.status, child.stderr).toBe(0);
+    expect(existsSync(db)).toBe(true);
+    expect(existsSync(join(root, '.dutydeck'))).toBe(false);
+  });
 
   async function spawnCli(args: string[]): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
     const child = spawn(

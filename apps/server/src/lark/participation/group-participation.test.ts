@@ -892,6 +892,21 @@ describe('group observation and selective participation through the coordinator'
     if (allowed) { expect(followup.provenance).toBe('inferred'); expect(followup.sourceRefs).not.toEqual([]); expect(followup.updatedBy).toBe('ou_a'); }
     expect(h.service.replyText).not.toHaveBeenCalled();
   });
+  it('重启后判定使用收件原文和原话题身份', async () => {
+    const { workflowStore } = createTestLarkStorage(config);
+    const h = await harness('selective', { inboxStore: workflowStore });
+    const original = message('om_1', '', { rootId: 'om_root', content: '{ "text": "资料已提交" }', updateTime: '1789707600001' });
+    await h.coordinator.receive(original, config);
+    await vi.waitFor(async () => expect(await h.repository.listObservations(scope)).toHaveLength(1));
+    h.participation.closeApp(scope.appId);
+    const next = new LarkGroupParticipation(h.options);
+    cleanups.push(() => next.close());
+    const enqueue = vi.spyOn(next as any, 'enqueue');
+    await next.recover(scope.appId);
+    await next.flush(scope);
+    expect(enqueue.mock.calls[0]?.[1].event).toMatchObject(original);
+    expect(enqueue.mock.calls[0]?.[1].event.threadId).toBeUndefined();
+  });
   it('restart recovery consumes only unprocessed live material and never historical messages', async () => {
     const h = await harness();
     await h.coordinator.handle(message(), config); h.participation.closeApp(scope.appId);

@@ -659,6 +659,7 @@ export class CiWebhookService {
 
   async authorizeTask(task: TaskRecord, phase: 'prepare' | 'submit') {
     let subscriptionId = this.options.repositories.ciWebhook.taskSubscription(task.id);
+    if (subscriptionId?.startsWith('dutydeck-plugin-trigger:')) return;
     if (!subscriptionId) {
       const sourceId = await unboundContinuationSource(this.options.repositories, this.options.runtime, task, /^ci-webhook:([^:]+):(?:continue|fix):(?:0|[1-9]\d*):[a-f0-9]{12}$/);
       if (!sourceId) return;
@@ -737,6 +738,7 @@ export class CiWebhookService {
     const bindings = this.options.repositories.ciWebhook;
     for (const binding of bindings.listTaskBindings()) {
       if (this.closed) return;
+      if (binding.subscriptionId.startsWith('dutydeck-plugin-trigger:')) continue;
       const task = await this.options.repositories.tasks.get?.(binding.taskId);
       if (task ? isTerminalTaskStatus(task.status) : this.clock().getTime() - binding.createdAt >= SUBSCRIPTION_TTL_MS) bindings.unbindTask(binding.taskId);
     }

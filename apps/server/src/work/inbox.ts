@@ -14,7 +14,7 @@ import { readPlanState } from '../tasks/plan-routes.js';
 import { oneLine } from '../platform/text.js';
 
 /** 汇总只读已有对象，不新建存储；每个来源缺省时对应类型不出现。 */
-type InboxTask = Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'>;
+type InboxTask = Pick<TaskRecord, 'id' | 'sessionId' | 'prompt' | 'status' | 'createdAt' | 'updatedAt'> & { resolvedUnknown?: boolean };
 export interface InboxSources {
   runtime: { getTasks(sessionId: string): Promise<TaskRecord[]>; getInboxTasks?(sessionId: string): Promise<InboxTask[]>; getPendingPermissions?(sessionId: string): PermissionRequestData[] | Promise<PermissionRequestData[]> };
   store?: ConfigRepository;
@@ -100,7 +100,7 @@ export async function collectInbox(sources: InboxSources, sessions: Session[], o
       }
       for (const ask of want('question') ? sources.asks?.(sid) ?? [] : []) add('question', ask.id, ask.createdAt, { title: oneLine(ask.question, 160), actions: [open] });
     }
-    for (const task of want('reconcile') ? tasks.filter(task => unknownStatuses.has(task.status)) : []) {
+    for (const task of want('reconcile') ? tasks.filter(task => !task.resolvedUnknown && unknownStatuses.has(task.status)) : []) {
       add('reconcile', task.id, task.updatedAt, { taskId: task.id, title: oneLine(task.prompt, 120) || '结果未知的任务', detail: '执行结果未知，需要先核对是否已经执行。', actions: [open] });
     }
     if (sources.store && !managed) {

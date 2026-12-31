@@ -72,7 +72,7 @@ export interface LaunchSessionInsightTestServerOptions {
  *    （helper 在 spawn 前写好），绝不靠猜 mtime。
  */
 function writeInsightMockCli(binDir: string, client: 'claude' | 'codex' | 'traex'): string {
-  const cliPath = join(binDir, `mock-${client}`);
+  const cliPath = join(binDir, `mock-${client}.cjs`);
   const scriptContent = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');

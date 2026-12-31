@@ -76,12 +76,13 @@ export function wirePlugins(host: PluginHost, deps: PluginWiringDeps) {
     workStatus: workItemId => readWorkItemStatus(deps.repositories.config, workItemId),
     cancelWork: async (sessionId, workItemId) => deps.workItems ? cancelUnconfirmedWorkItem(deps.workItems(), sessionId, workItemId) : false,
     isSettled: taskId => {
-      const status = deps.repositories.execution.getTaskExecution(taskId)?.task.status;
-      return !status || isTerminalTaskStatus(status);
+      const execution = deps.repositories.execution.getTaskExecution(taskId);
+      return !execution || isTerminalTaskStatus(execution.task.status) || execution.currentAttempt?.state === 'settled' && execution.currentAttempt.outcome === 'unknown';
     },
     taskStatus: taskId => {
-      const status = deps.repositories.execution.getTaskExecution(taskId)?.task.status;
-      if (!status) return 'unknown';
+      const execution = deps.repositories.execution.getTaskExecution(taskId);
+      if (!execution || execution.currentAttempt?.state === 'settled' && execution.currentAttempt.outcome === 'unknown') return 'unknown';
+      const status = execution.task.status;
       return status === 'completed' ? 'succeeded' : status === 'failed' ? 'failed' : status === 'cancelled' || status === 'interrupted' ? 'cancelled' : 'running';
     },
     runBindings: deps.repositories.ciWebhook,

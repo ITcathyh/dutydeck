@@ -34,6 +34,7 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
   const [agentId, setAgentId] = useState(unconfirmed?.agentId ?? '');
   const [cwd, setCwd] = useState(unconfirmed?.cwd ?? '');
   const [chosenMode, setChosenMode] = useState<PermissionMode | ''>(unconfirmed?.permissionMode ?? '');
+  const [confirmedAgentId, setConfirmedAgentId] = useState<string>();
   const [waitForNode, setWaitForNode] = useState(false);
   const agent = agents.find(item => item.id === agentId) ?? agents[0];
   const modes = supportedPermissionModes(agent).filter(mode => mode !== 'full-trust' || canTrust);
@@ -41,19 +42,21 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
 
   const submit = useMutation({
     retry: false,
-    mutationFn: async () => {
+    mutationFn: async (redispatch: boolean) => {
       const input = { agentId: agent!.id, prompt: goal.trim(), ...(cwd.trim() ? { cwd: cwd.trim() } : {}), permissionMode };
-      // 同一份内容重试时沿用编号，那台机器只会执行一次；改了内容才算新任务。
+      // 原样重试沿用编号，用户确认没有执行后才重新派发。
       const { id: previousId, ...previous } = nodeDispatchDrafts.get(node.id) ?? {};
-      const id = previousId && JSON.stringify(previous) === JSON.stringify(input) ? previousId : requestId();
+      const id = !redispatch && previousId && JSON.stringify(previous) === JSON.stringify(input) ? previousId : requestId();
       nodeDispatchDrafts.set(node.id, { id, ...input });
       const dispatch = await nodesApi.dispatch(node.id, { id, ...input }, waitForNode);
+      if (dispatch.state === 'unknown') return dispatch;
       nodeDispatchDrafts.delete(node.id);
       if (dispatch.state === 'failed') throw new Error(dispatch.error);
       if (dispatch.state === 'cancelled') throw new Error('上次提交的这项任务已经取消，没有执行。再次提交会重新派活。');
       return dispatch;
     },
     onSuccess: dispatch => {
+      if (dispatch.state === 'unknown') return;
       onGoalChange('');
       if (dispatch.state === 'queued') toastStore.push({ kind: 'info', title: `任务已排队，「${node.name}」上线后自动开始` });
       else if (dispatch.state === 'delivering') toastStore.push({ kind: 'info', title: `任务已发给「${node.name}」，正在等它确认` });
@@ -62,10 +65,10 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
     onSettled: () => client.invalidateQueries({ queryKey: queryKeys.nodes() })
   });
   const pending = submit.isPending;
-  const disabled = !canCreate || !goal.trim() || !node.online && !waitForNode;
+  const disabled = !canCreate || !goal.trim() || (!node.online && !waitForNode) || (permissionMode === 'full-trust' && confirmedAgentId !== agent?.id);
 
   return <Dialog open onClose={onClose} label="创建新任务" size="sm" closeOnEscape={!pending} closeOnScrim={!pending}>
-    <form className="flex min-h-0 flex-1 flex-col" onSubmit={event => { event.preventDefault(); if (!disabled && !pending) submit.mutate(); }}>
+    <form className="flex min-h-0 flex-1 flex-col" onSubmit={event => { event.preventDefault(); if (!disabled && !pending) submit.mutate(false); }}>
       <Dialog.Header>
         <div><h2 className="text-title font-semibold text-primary">创建新任务</h2><p className="mt-1 text-caption text-subtle">任务在「{node.name}」上执行。</p></div>
         <span className="ml-auto"><IconButton label="关闭" onClick={onClose} disabled={pending}><X size={16}/></IconButton></span>
@@ -82,12 +85,20 @@ export function NodeTaskDialog({ node, goal, onGoalChange, machineSelect, onClos
             </Banner>}
             <Field label="任务目标"><Textarea autoFocus required aria-label="任务目标" value={goal} disabled={pending} rows={3} className="resize-y" onChange={event => onGoalChange(event.target.value)} placeholder="例如：修复登录超时问题，补齐回归测试并通过构建"/></Field>
             <Field label="工作目录" hint={`这台机器允许的目录：${info.directories.join('、')}。留空使用第一个。`}>
-              <Input list="node-task-directories" value={cwd} disabled={pending} placeholder={info.directories[0]} onChange={event => setCwd(event.target.value)}/>
+              <Input list="node-task-directories" value={cwd} disabled={pending} placeholder={info.directories[0]} onChange={event => { setCwd(event.target.value); setConfirmedAgentId(undefined); }}/>
             </Field>
             <datalist id="node-task-directories">{info.directories.map(directory => <option key={directory} value={directory}/>)}</datalist>
             <Field label="执行任务的 Agent"><Select value={agent!.id} disabled={pending} onChange={event => { setAgentId(event.target.value); setChosenMode(''); }}>{agents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</Select></Field>
             <Field label="操作权限" hint={permissionMode === 'full-trust' ? '完全信任会跳过操作确认，只用于你信任的任务和目录。' : undefined}><Select value={permissionMode} disabled={pending} onChange={event => setChosenMode(event.target.value as PermissionMode)}>{modes.map(mode => <option key={mode} value={mode}>{permissionLabels[mode]}</option>)}</Select></Field>
+            {permissionMode === 'full-trust' && <label className="flex items-start gap-2 text-caption text-danger">
+              <input type="checkbox" checked={confirmedAgentId === agent!.id} disabled={pending} onChange={event => setConfirmedAgentId(event.target.checked ? agent!.id : undefined)}/>
+              确认允许 Agent 直接操作此工作目录
+            </label>}
           </>}
+        {submit.data?.state === 'unknown' && <Banner tone="warning">
+          派发结果未知。{submit.data.error} 请在<a className="underline" href="/?panel=settings&section=nodes" target="_blank" rel="noreferrer">设置与接入 → 机器</a>按任务内容和时间核对，避免重复派发。
+          <Button size="sm" className="mt-2 block" disabled={disabled || pending} onClick={() => submit.mutate(true)}>确认没有执行，重新派发</Button>
+        </Banner>}
         {submit.error && <Banner tone="danger">{submit.error.message}</Banner>}
       </div></Dialog.Body>
       <Dialog.Footer>

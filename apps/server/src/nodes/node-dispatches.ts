@@ -13,6 +13,7 @@ export interface NodeDispatchExecutor {
   createSession(input: DispatchRequest['input']): Promise<{ id: string; workspaceMode?: WorkspaceMode }>;
   /** 带幂等键发送目标；同一个键重复发送返回原来的任务。 */
   send(sessionId: string, prompt: string, idempotencyKey: string): Promise<string>;
+  acceptedTaskId(sessionId: string, key: string): string | undefined;
   taskStatus(sessionId: string, taskId: string): Promise<TaskStatus | undefined>;
 }
 
@@ -61,8 +62,18 @@ export class NodeDispatchLedger {
     const entry: LedgerEntry = await this.read(key) ?? { id: input.id, fingerprint, createdAt };
     if (entry.fingerprint !== fingerprint) return { id: input.id, state: 'failed', error: '这个派活编号在这台机器上已经对应另一项任务，没有执行。' };
     if (entry.taskId || entry.error !== undefined) return this.outcome(key, entry);
+    if (entry.sessionId) {
+      entry.taskId = this.executor.acceptedTaskId(entry.sessionId, entry.id);
+      if (entry.taskId) {
+        await this.save(key, entry);
+        return this.outcome(key, entry);
+      }
+    }
     try {
-      if (Date.parse(createdAt) <= Date.now() - DISPATCH_RETENTION_MS) throw new DispatchRefused('这项任务等待超过 30 天，没有执行。仍需要时请重新派活。');
+      if (Date.parse(entry.createdAt) <= Date.now() - DISPATCH_RETENTION_MS) {
+        if (entry.sessionId) return { id: entry.id, sessionId: entry.sessionId, state: 'unknown', error: '派活已过期，结果未知，请到原会话核对。' };
+        throw new DispatchRefused('这项任务等待超过 30 天，没有执行。仍需要时请重新派活。');
+      }
       if (!entry.sessionId) {
         const session = await this.executor.createSession(input);
         entry.sessionId = session.id;

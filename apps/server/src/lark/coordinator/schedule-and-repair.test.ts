@@ -12,6 +12,7 @@ import { createRelayAskStore } from '../../relay/ask-store.js';
 import { LarkMessageCoordinator } from './coordinator.js';
 import { LarkGroupManager } from '../groups/management.js';
 import { chatFactsKey } from '../../bots/group-facts.js';
+import { buildLarkCard } from '../cards/layout.js';
 import { LarkTaskInbox } from '../inbox/task-inbox.js';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
@@ -818,6 +819,13 @@ describe('等待与归群计划', () => {
     for (const card of [scheduleTransferCard(schedule), scheduleRequestCard(schedule, target, 'https://example.test/m')]) {
       const text = JSON.stringify(card.elements);
       for (const part of ['末尾要求', '**什么时候**：每 15 分钟', '**直到**：全部合并', '**截止**：2026/12/1 18:00:00', '**怎么执行**：每次开新会话']) expect(text).toContain(part);
+    }
+    const long = { ...schedule, prompt: '字'.repeat(9000) + '末尾要求' };
+    const request = scheduleRequestCard(long, target, 'https://example.test/m');
+    for (const card of [scheduleTransferCard(long), request, { ...request, elements: [{ tag: 'markdown', content: '更新' }, ...request.elements] }]) {
+      const rendered = JSON.stringify(buildLarkCard(card));
+      expect(rendered).not.toContain('末尾要求');
+      expect(rendered).not.toMatch(/schedule_transfer_approve|dutydeck_schedule_enable/);
     }
     const template = { ...schedule, workTemplate: { id: 'release', version: 3 } };
     for (const card of [scheduleTransferCard(template), scheduleRequestCard(template, target, 'https://example.test/m')]) expect(JSON.stringify(card.elements)).toContain('**工作项模板**：release（版本 3）');

@@ -5,6 +5,8 @@ import { RuntimeError } from '@dutydeck/shared';
 import type { DutydeckRuntime } from '@dutydeck/runtime';
 import { buildApp } from '../app.js';
 import { registerRecoveryRoutes } from './recovery-routes.js';
+import { collectInbox } from '../work/inbox.js';
+import { registerTaskRoutes } from './routes.js';
 import { unknownTaskRuntime } from './resolution.test-helpers.js';
 
 const body = { action: 'confirm_result', outcome: 'unknown', runId: 'run', taskId: 'task', attemptId: 'attempt', expectedRevision: 3, decisionId: 'decision', evidenceRefs: ['operator:reviewed'], resourceChecks: [] };
@@ -135,6 +137,26 @@ describe('result-unknown task routes', () => {
       expect(late.json().error.message).toMatch(/^这一轮已经处理过：Web 管理员 于 .+ 已重新执行。$/);
       expect((await app.inject({ method: 'GET', url: list, headers })).json()).toEqual([]);
       expect(h.prompts).toEqual(['original', 'original']);
+    } finally { await app.close(); await h.close(); }
+  });
+
+  it('keeps closed unknown history without blocking the inbox or newer tasks', async () => {
+    const { h, app } = await setup();
+    const owner = { kind: 'installation_owner', id: 'installation_owner' } as const;
+    const inbox = () => collectInbox({ runtime: h.runtime }, [h.session], { actorFor: () => owner.id });
+    try {
+      registerTaskRoutes(app, h.runtime, { filterViewable: async (_req, sessions) => sessions, authorize: async () => {}, can: async () => true, source: async () => undefined });
+      expect(await inbox()).toContainEqual(expect.objectContaining({ kind: 'reconcile' }));
+      const recovery = await h.runtime.inspectExecutionRecovery(h.session.id, owner);
+      const attempt = recovery.tasks[0]!.attempt!;
+      await h.runtime.confirmExecutionRecovery(h.session.id, { runId: recovery.runId, taskId: h.task.id, attemptId: attempt.attemptId,
+        expectedRevision: attempt.revision, decisionId: 'closed', action: 'confirm_result', outcome: 'unknown',
+        evidenceRefs: ['fixture:reviewed'], resourceChecks: recovery.resourceChecks }, owner);
+      expect(await h.status()).toBe('reconcile_required');
+      expect(await inbox()).toEqual([]);
+      expect((await app.inject('/api/tasks')).json().tasks[0].actions).toContain('send');
+      await h.runtime.send(h.session.id, 'next');
+      expect((await app.inject('/api/tasks?recent=true')).json().tasks[0]).toMatchObject({ status: 'done', actions: ['send'] });
     } finally { await app.close(); await h.close(); }
   });
 

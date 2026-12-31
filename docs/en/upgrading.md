@@ -2,6 +2,7 @@
 
 > [← Back to README](../../README.en.md) · [All docs](../../README.en.md#docs) · [简体中文](../zh/upgrading.md)
 
+- The `dutydeck migrate plan` summary counts directory entries for legacy roles and connectors. Nonempty directories still block import.
 - **Local programs can search team memory.** Outside a Dutydeck session, use `dutydeck team-memory search` for read-only access to a bot's [team memory](lark.md#team-memory) when enabled. The command requires no new settings or database migration. Earlier versions do not support it.
 - **Team memory is new and off by default (database schema 59).** Once turned on for a bot, what group members say is organized into items at midnight and can be quoted, with its source, in the bot's other internal groups; see [Team memory](lark.md#team-memory). Nothing is collected while it is off, and existing conversation memory is unaffected. The migration only adds tables, so a failed deployment health check can switch back to the schema 58 release automatically. If `teamMemory` has been set in a group name rule or a single group, undo it before switching back. Remove it from the rules, otherwise the older release cannot read them and the bot stops listening. For groups set individually, run `dutydeck settings group set <chat-id> teamMemory=inherit`, otherwise the older release ignores that group's external access setting and rule choices.
 - **Lark card notices and questions changed.** There is no database migration and no new setting.

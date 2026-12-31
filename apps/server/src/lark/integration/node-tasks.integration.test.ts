@@ -167,7 +167,7 @@ async function world(options: Options = {}) {
     writeNodeLink(file, { version: 1, url, nodeId: node.id, name, privateKey: keys.privateKey, mainPublicKey: registry.identity.publicKey, allowInsecure: false, directories: [code], allow });
     const link: NodeLink = new NodeLink({ file, installationId: `installation-${name}-00000000`, log, timing: { fileCheckMs: 30, retryMinMs: 20, retryMaxMs: 60, silenceMs: 3_000 } }, () => gate);
     const gate = new NodeGate({ policy: () => link.policy(), linkId: () => link.id(), version, config: { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } }, localUrl: () => service_.url, localToken: async () => token,
-      sessions: { getSession: async id => service_.sessions.find(item => item.id === id), listSessions: async () => service_.sessions } });
+      sessions: { getAcceptedTaskByKey: () => undefined, getSession: async id => service_.sessions.find(item => item.id === id), listSessions: async () => service_.sessions } });
     link.start();
     cleanups.push(() => link.stop());
     const online = () => wait(() => expect(main.hub.summaries().find(item => item.id === node.id)).toMatchObject({ online: true, info: { version } }));
