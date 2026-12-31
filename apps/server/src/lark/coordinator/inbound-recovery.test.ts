@@ -99,6 +99,7 @@ describe('启动恢复入站消息：单条失败不影响初始化和监听建�
       expect(await h.stored('om_stale')).toMatchObject({ state: 'failed', error: expect.stringContaining('1 小时') });
       expect(runTurn).not.toHaveBeenCalled();
       expect(h.service.send).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'oc_p2p', state: 'failed', markdown: expect.stringContaining('重新发送') }));
+      expect(h.service.send).toHaveBeenCalledWith(expect.objectContaining({ markdown: expect.stringContaining('补收窗口不完整，系统没有自动重放') }));
     } finally { h.close(); }
   });
 

@@ -25,6 +25,19 @@ import type { LarkWorkflowRoutes } from './workflow-route.js';
 /** 启动恢复一条入站消息瞬时失败后的重试间隔：30 秒起翻倍，最长 5 分钟；记录过了恢复年龄上限就不再重试。 */
 const larkInboundRecoveryDelayMs = (attempt: number) => Math.min(30_000 * 2 ** (attempt - 1), 300_000);
 
+/**
+ * This note is only produced while closing a real persisted recovery record.
+ * It must never be inferred from an ordinary restart or from the absence of a
+ * later event. Invalid timestamps are omitted instead of being invented.
+ */
+const lateRecoveryNote = (sentAt: number) => {
+  if (!Number.isFinite(sentAt) || sentAt <= 0) return '补收窗口不完整，系统没有自动重放。';
+  const date = new Date(sentAt);
+  if (Number.isNaN(date.getTime())) return '补收窗口不完整，系统没有自动重放。';
+  const stamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+  return `这条消息在 ${stamp} 延迟收到，补收窗口不完整，系统没有自动重放。`;
+};
+
 /** 把一轮接到会话队尾，并在它收尾前留着 task.run：还没收尾就说不准会停在哪一步。run 自己处理失败。 */
 export function trackLarkRun(task: LarkTask, run: () => Promise<void>) {
   const current: Promise<void> = task.group.tail.then(run).finally(() => { if (task.run === current) task.run = undefined; });
@@ -236,13 +249,14 @@ export class LarkInboundStartup {
         const accepted = await this.inboundTurnAccepted(record, config);
         if (accepted !== true) {
           const unknown = accepted === undefined;
+          const late = lateRecoveryNote(Number(record.event.createTime) || Date.parse(record.receivedAt ?? ''));
           await this.parts.core.inbox.update(record, { state: 'failed', reason: 'backlog_expired',
-            error: unknown ? `重启后超过 ${hours} 小时，无法确认是否已执行，不再自动执行。` : `重启后超过 ${hours} 小时仍未执行，不再自动执行。` });
+            error: `${unknown ? `重启后超过 ${hours} 小时，无法确认是否已执行，不再自动执行。` : `重启后超过 ${hours} 小时仍未执行，不再自动执行。`} ${late}` });
           const actor = record.event.senderOpenId;
           if (actor && !larkRecoveryNoticeExpired(receivedAt) && await this.parts.core.currentAccess(config, record.event.chatId, record.event.chatType, actor, 'task.view_result')) {
             await this.calls.workflowReply(record.event, config, unknown
-              ? `服务重启后无法确认这条请求是否已经执行，且已超过 ${hours} 小时，不会自动重发。请先核对结果，如仍需要再重新发送。`
-              : `服务重启后，这条请求已超过 ${hours} 小时没有执行，不会再自动执行。如仍需要，请重新发送。`,
+              ? `服务重启后无法确认这条请求是否已经执行，且已超过 ${hours} 小时，不会自动重发。请先核对结果，如仍需要再重新发送。\n${late}`
+              : `服务重启后，这条请求已超过 ${hours} 小时没有执行，不会再自动执行。如仍需要，请重新发送。\n${late}`,
               { failed: true, taskName: unknown ? '请求结果未知' : '请求未执行' });
           }
           return;

@@ -167,5 +167,10 @@ it('keeps background work and final output when the handoff panel changes', () =
   expect(updated.find(item => item.element_id === 'final_output')?.content).toBe('Answer');
   expect(updated.find(item => item.element_id === 'background_work')?.content).toContain('（2）');
   expect(updated.filter(item => item.element_id === 'agent_handoffs')).toHaveLength(1);
+  const handoffPanel = updated.find(item => item.element_id === 'agent_handoffs')!;
+  expect(handoffPanel.elements[0].text.content).toContain('发送：已发送（时间待核对）');
+  expect(handoffPanel.elements[0].text.content).toContain('接单：已接单（时间待核对）');
+  expect(handoffPanel.elements[0].text.content).toContain('执行：已完成（时间待核对）');
+  expect(handoffPanel.elements[0].text.content).toContain('回报：已回报（时间待核对）');
   expect(withAgentHandoffs(updated, { agentHandoffs: ['Bot B · 已回报'] }, true)).toBe(updated);
 });
