@@ -54,6 +54,7 @@ export function TerminalView({ sessionId, className, showKeyBar, readOnly = fals
   useEffect(() => { selectModeRef.current = selectMode; }, [selectMode]);
   const scrollToBottomRef = useRef<(focus: boolean) => void>(() => {});
   const [scrolledUp, setScrolledUp] = useState(false);
+  const retryConnectionRef = useRef<() => void>(() => {});
   /*
     连续两次握手都没成功就显示说明。服务端拒绝挂接时在握手阶段回 404/503 并附原因，
     但浏览器的 WebSocket 读不到失败握手的状态码与正文，只收到 close：
@@ -207,6 +208,22 @@ export function TerminalView({ sessionId, className, showKeyBar, readOnly = fals
       ws.onclose = disconnected;
     }
 
+    // 自动重连保留指数退避，用户在移动端看到断线提示时仍应能立即再试一次。
+    // 这里只重置当前连接，不改写终端内容，也不把连接失败说成可写入。
+    retryConnectionRef.current = () => {
+      if (disposed) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (handshakeTimer) clearTimeout(handshakeTimer);
+      reconnectTimer = undefined;
+      handshakeTimer = undefined;
+      attempt = 0;
+      setUnreachable(false);
+      const current = ws;
+      ws = undefined;
+      if (current) current.close();
+      connect();
+    };
+
     // 键盘输入转发给 PTY
     const inputDisposable = term.onData(data => sendInput(data));
 
@@ -248,6 +265,7 @@ export function TerminalView({ sessionId, className, showKeyBar, readOnly = fals
       terminalRef.current = undefined;
       scrollToBottomRef.current = () => {};
       sendInputRef.current = () => {};
+      retryConnectionRef.current = () => {};
       ws?.close();
       term.dispose();
     };
@@ -264,7 +282,7 @@ export function TerminalView({ sessionId, className, showKeyBar, readOnly = fals
     <button type="button" onClick={() => openText()} className="absolute left-2 top-2 z-sticky min-h-11 rounded-md border border-default bg-surface px-3 text-caption text-secondary shadow-panel">复制终端文本</button>
     {textSnapshot && <TerminalTextPanel snapshot={textSnapshot} onClose={() => setTextSnapshot(undefined)}/>}
     {connectionState !== 'ready' && <div role="status" className="pointer-events-none absolute bottom-14 left-2 right-2 z-sticky rounded-md border border-default bg-surface p-3 text-caption text-secondary shadow-panel">
-      {unreachable ? <><p className="font-medium text-primary">终端暂时连不上</p><p>服务端没有接受终端连接，浏览器拿不到具体原因。任务进度仍可在「执行记录」查看。仍在自动重试。</p></>
+      {unreachable ? <><p className="font-medium text-primary">终端暂时连不上</p><p>服务端没有接受终端连接，浏览器拿不到具体原因。任务进度仍可在「执行记录」查看。仍在自动重试。</p><button type="button" className="pointer-events-auto mt-2 min-h-11 rounded-md border border-default bg-surface px-3 text-caption text-secondary" onClick={() => retryConnectionRef.current()}>立即重连</button></>
         : connectionState === 'initializing' ? '正在初始化终端…'
           : connectionState === 'connecting' ? '正在连接终端…'
             : '已连接，等待终端输出…'}

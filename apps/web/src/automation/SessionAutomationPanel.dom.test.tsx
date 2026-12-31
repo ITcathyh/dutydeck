@@ -44,6 +44,26 @@ async function fill(kind: string) {
 }
 
 describe('session automation schedules', () => {
+  it('shows field-level errors before saving and labels the next-run preview', async () => {
+    mount();
+    const create = vi.spyOn(api, 'createSchedule').mockResolvedValue({ schedule });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('为此任务创建计划'));
+    await user.click(screen.getByRole('button', { name: '保存计划' }));
+    expect(screen.getByText('请修正标红字段后再保存。')).toBeTruthy();
+    expect(screen.getByText('请填写计划名称。')).toBeTruthy();
+    expect(screen.getByText('请填写执行指令。')).toBeTruthy();
+    expect(screen.getByText('请选择一次执行的本地时间。')).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    await typeInto(user, screen.getByLabelText('计划名称'), '日常检查');
+    await typeInto(user, screen.getByLabelText('执行指令'), '检查测试结果');
+    fireEvent.change(screen.getByLabelText('指定时区的本地时间'), { target: { value: '2099-10-01T09:00' } });
+    expect(screen.getAllByRole('status').some(status => status.textContent?.includes('保存后下一次执行：'))).toBe(true);
+    await user.click(screen.getByRole('button', { name: '保存计划' }));
+    await screen.findByText('计划已保存，点击「启用」后才会运行。');
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('retries immediate execution with the same operation key, then starts a fresh operation after success', async () => {
     const read = mount([schedule]);
     const occurrence: PublicSessionScheduleOccurrence = { schemaVersion: 2, id: 'o1', revision: 1, scheduleId: schedule.id, sessionId: session.id, generation: 1, scheduledForUtc: session.createdAt, conditionStatus: 'passed', runStatus: 'completed', taskId: 't1', delivery: { status: 'not_requested', attempts: 0, updatedAt: session.createdAt }, createdAt: session.createdAt, updatedAt: session.updatedAt };
