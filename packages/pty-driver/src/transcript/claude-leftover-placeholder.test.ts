@@ -12,7 +12,7 @@ const user = (uuid: string, parentUuid: string | null, text: string) => ({ type:
 const placeholder = (uuid: string, parentUuid: string) => ({ type: 'assistant', uuid, parentUuid, isApiErrorMessage: false,
   message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'text', text: 'No response requested.' }] } });
 const syntheticToolUse = (uuid: string, parentUuid: string) => ({ type: 'assistant', uuid, parentUuid, isApiErrorMessage: false,
-  message: { role: 'assistant', model: '<synthetic>', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `${uuid}-tool`, name: 'Bash', input: { command: 'true' } }] } });
+  message: { role: 'assistant', model: '<synthetic>', stop_reason: 'stop_sequence', content: [{ type: 'tool_use', id: `${uuid}-tool`, name: 'Bash', input: { command: 'true' } }] } });
 const answer = (uuid: string, parentUuid: string, text: string) => ({ type: 'assistant', uuid, parentUuid, message: { id: uuid, role: 'assistant', model: 'fixture', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
 
 beforeEach(() => {

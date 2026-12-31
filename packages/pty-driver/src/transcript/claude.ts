@@ -299,10 +299,11 @@ export class ClaudeTranscriptTailer implements TranscriptEventSource {
         }
         const pending = reportedBackground;
         if (pending !== undefined) this.backgroundWork = pending;
+        const synthetic = entry.message?.model === '<synthetic>';
         const terminal = pending === 0 || (entry.type === 'assistant'
-          && ((!this.durationMarkerSeen && ['end_turn', 'stop_sequence'].includes(entry.message?.stop_reason))
+          && ((!synthetic && !this.durationMarkerSeen && ['end_turn', 'stop_sequence'].includes(entry.message?.stop_reason))
             // Claude gives up at the output limit without writing a duration marker.
-            || (entry.message?.model === '<synthetic>' && !claudeEntryHasToolUse(entry)
+            || (synthetic && !claudeEntryHasToolUse(entry)
               && (entry.isApiErrorMessage !== true || entry.error === 'max_output_tokens'))));
         const bound = this.terminalScope && entry.isSidechain !== true
           && (this.inputUuid ? this.inputEntries.has(entry.uuid)
