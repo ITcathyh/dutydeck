@@ -26,6 +26,7 @@ import { Badge, Button, Card, EmptyState, Skeleton, StatusBadge } from '../ui/pr
 import { createTaskAffordance } from './status';
 import { formatLarkNavSummary, projectLarkBotStatus } from '../lark/lark-status';
 import { shortcutDefinitions, workbenchViewShortcutIds } from '../app/useKeyboardShortcuts';
+import { SessionBoard } from './SessionBoard';
 
 export type WorkspaceListFilters = { query: string; project: string };
 /** 「待你决定」汇总：服务端把所有等人点按钮的对象列在一处，这里负责展示与执行。 */
@@ -201,6 +202,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
   const [matterId, setMatterId] = useState<string>();
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set<string>());
+  const [taskLayout, setTaskLayout] = useState<'table' | 'board'>('table');
   const home = mode === 'home' && view === 'all';
   const [localFilters, setLocalFilters] = useState<WorkspaceListFilters>({ query: '', project: '' });
   const { query, project } = home ? { query: '', project: '' } : filters ?? localFilters;
@@ -250,7 +252,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
   const sectionIds: WorkbenchTaskSection[] = home && !selecting ? ['attention', 'active', 'continue'] : ['attention', 'active', 'continue', 'recent'];
   const sections = sectionIds.map(id => ({ id, sessions: bySection[id] })).filter(section => section.sessions.length > 0 || (home && section.id === 'attention' && sessions.length > 0));
   const pending = loading || agentsLoading;
-  const canBulkArchive = Boolean(onBulkArchive) && !pending && view !== 'archived' && (selectable.length > 0 || selecting);
+  const canBulkArchive = Boolean(onBulkArchive) && !pending && taskLayout === 'table' && view !== 'archived' && (selectable.length > 0 || selecting);
   const deliveries = home && !selecting ? bySection.recent.slice(0, 3) : [];
   const projects = home ? [] : [...new Set(rawSessions.map(sessionWorkspaceName))].sort();
   const botStatusNeedsAttention = larkBotsFailed || (!larkBotsLoading && (larkBots.length === 0 || larkBots.some(bot => projectLarkBotStatus(bot, larkListeningDisabled, false, false).key !== 'listening')));
@@ -276,10 +278,10 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
           <select aria-label="筛选项目" value={project} onChange={event => updateFilters({ query, project: event.target.value })} className="min-h-10 max-w-full rounded-md border border-default bg-surface px-3 text-body text-secondary"><option value="">全部项目</option>{projects.map(name => <option key={name}>{name}</option>)}</select>
         </div>
         <section aria-label="任务筛选" className="mt-4">
-          <div className="flex flex-wrap gap-1">{workbenchViewOrder.map(id => {
+          <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap gap-1">{workbenchViewOrder.map(id => {
             const Icon = filterIcons[id]; const keys = viewShortcutKeys(id);
             return <button type="button" key={id} aria-pressed={view === id} onClick={() => onViewChange(id)} title={keys ? `${workbenchViewLabels[id]}（快捷键 ${keys}）` : undefined} className={`flex min-h-10 items-center gap-2 rounded-md border px-3 text-caption transition-colors duration-fast ${view === id ? 'border-default bg-surface font-medium text-primary' : 'border-transparent text-secondary hover:bg-hover'}`}><Icon aria-hidden="true" size={14}/><span>{workbenchViewLabels[id]}</span><span className="tabular-nums text-subtle">{pending ? '—' : counts[id]}</span></button>;
-          })}</div>
+          })}</div><div role="group" aria-label="任务布局" className="flex items-center gap-1 rounded-md border border-default bg-surface p-1"><button type="button" data-testid="tasks-view-table" aria-pressed={taskLayout === 'table'} onClick={() => setTaskLayout('table')} className={`min-h-10 rounded-sm px-3 text-caption ${taskLayout === 'table' ? 'bg-muted font-medium text-primary' : 'text-secondary hover:bg-hover'}`}>表格</button><button type="button" data-testid="tasks-view-board" aria-pressed={taskLayout === 'board'} onClick={() => setTaskLayout('board')} className={`min-h-10 rounded-sm px-3 text-caption ${taskLayout === 'board' ? 'bg-muted font-medium text-primary' : 'text-secondary hover:bg-hover'}`}>看板</button></div></div>
           <div className="mt-3 flex flex-wrap justify-between gap-2 text-caption text-subtle"><span>{pending ? '正在同步任务…' : `${ordered.length} 个任务`}{counts.queuedCommands > 0 && ` · 另有待执行指令 ${counts.queuedCommands} 条`}</span><span>筛选仅影响此列表，侧栏保留完整项目</span></div>
         </section>
       </>}
@@ -295,8 +297,8 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
       {home && !selecting && inbox && <InboxPanel items={inbox.items} loading={inbox.loading} failed={inbox.failed} onRetry={inbox.onRetry} call={inbox.call} onSettled={inbox.onSettled} onOpen={onSelectAttention ?? onSelect}/>}
       {matterId && <MatterDetails id={matterId} onClose={() => setMatterId(undefined)} onSelect={onSelect}/>}
       <div className={home && !selecting ? 'ui-workbench-grid' : 'mt-5'}>
-        <section aria-label="任务列表" className="min-w-0">
-          {pending ? <Card><Skeleton variant="block" lines={2}/></Card> : sessions.length === 0 && view === 'all' ? <TaskListEmpty hasAgents={agents.length > 0} createTask={createTask}/> : sections.length ? <div className="space-y-7">{sections.map(section => {
+        <section aria-label={!home && taskLayout === 'board' ? '任务看板' : '任务列表'} className="min-w-0">
+          {pending ? <Card><Skeleton variant="block" lines={2}/></Card> : !home && taskLayout === 'board' ? <SessionBoard sessions={ordered} summaries={summaries} agents={agents} onSelect={onSelect}/> : sessions.length === 0 && view === 'all' ? <TaskListEmpty hasAgents={agents.length > 0} createTask={createTask}/> : sections.length ? <div className="space-y-7">{sections.map(section => {
             const truncated = home && !selecting && section.sessions.length > SECTION_PREVIEW;
             const rows = truncated ? section.sessions.slice(0, SECTION_PREVIEW) : section.sessions;
             return <section key={section.id} aria-labelledby={`task-section-${section.id}`}>
