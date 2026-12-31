@@ -25,7 +25,9 @@ function handoffStages(row: string): string {
     : status === '已中断' ? '已中断'
     : status === '已接单，执行轮次待核对' ? '轮次待核对'
     : status === '已完成，回报待核对' ? '已完成，回报待核对'
-    : status === '已回报' ? '已完成' : '执行中';
+    // A report proves receipt, not that the target task reached a terminal
+    // state. Keep execution conservative until the runtime status says so.
+    : status === '已回报' ? '执行结果待核对' : '执行中';
   const report = status === '已回报' ? '已回报'
     : status === '已完成，回报待核对' ? '待核对'
     : status === '执行失败' || status === '已取消' || status === '已中断' ? '不适用'
