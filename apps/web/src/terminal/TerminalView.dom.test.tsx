@@ -259,6 +259,19 @@ it('shows connection and output states, treats empty frames as healthy and recon
   expect(screen.queryByRole('status')).toBeNull();
   expect(second.sent).toEqual([]);
 });
+
+it('offers an immediate reconnect action after repeated handshake failures', () => {
+  render(<TerminalView sessionId="manual_retry" readOnly/>);
+  act(() => { vi.advanceTimersByTime(10_000); vi.advanceTimersByTime(1_000); });
+  const second = Socket.instances[1];
+  act(() => { vi.advanceTimersByTime(10_000); });
+  expect(screen.getByRole('status').textContent).toContain('终端暂时连不上');
+  fireEvent.click(screen.getByRole('button', { name: '立即重连' }));
+  expect(Socket.instances).toHaveLength(3);
+  expect(screen.getByRole('status').textContent).toContain('正在连接终端');
+  expect(second.close).toHaveBeenCalledOnce();
+});
+
 it('ignores late callbacks from old connections, retains history while reconnecting and cleans up timers', () => {
   const view = render(<TerminalView sessionId="connection_generation" readOnly/>);
   const old = Socket.instances[0];

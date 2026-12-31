@@ -21,6 +21,33 @@ function localInputValue(value: string, timezone: string) {
   catch { return ''; }
 }
 
+type ScheduleFieldErrors = Partial<Record<'name' | 'prompt' | 'timezone' | 'at' | 'minutes' | 'cron' | 'latenessMinutes' | 'checkTimeout', string>>;
+
+function scheduleFieldErrors(input: {
+  name: string;
+  prompt: string;
+  timezone: string;
+  kind: 'interval' | 'cron' | 'at' | 'daily' | 'weekly';
+  at: string;
+  minutes: number;
+  cron: string;
+  misfirePolicy: 'skip' | 'coalesce';
+  latenessMinutes: string;
+  checkCommand: string;
+  checkTimeout: string;
+}): ScheduleFieldErrors {
+  const errors: ScheduleFieldErrors = {};
+  if (!input.name.trim()) errors.name = '请填写计划名称。';
+  if (!input.prompt.trim()) errors.prompt = '请填写执行指令。';
+  if (!input.timezone.trim()) errors.timezone = '请填写时区。';
+  if (input.kind === 'at' && !input.at) errors.at = '请选择一次执行的本地时间。';
+  if (input.kind === 'interval' && (!Number.isFinite(input.minutes) || input.minutes < 1)) errors.minutes = '间隔分钟数至少为 1。';
+  if (input.kind === 'cron' && !input.cron.trim()) errors.cron = '请填写 Cron 表达式。';
+  if (input.misfirePolicy === 'coalesce' && input.latenessMinutes.trim() && (!/^\d+$/.test(input.latenessMinutes.trim()) || Number(input.latenessMinutes) < 1)) errors.latenessMinutes = '请输入至少 1 分钟的整数。';
+  if (input.checkCommand.trim() && (!/^\d+$/.test(input.checkTimeout.trim()) || Number(input.checkTimeout) < 1 || Number(input.checkTimeout) > SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS)) errors.checkTimeout = `请输入 1–${SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS} 秒的整数。`;
+  return errors;
+}
+
 export function scheduleFollowUp(item: SessionSchedule): string[] {
   return [
     ...scheduleWaitLines(item).slice(1), ...scheduleOwnershipLines(item),
@@ -112,6 +139,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
   const [template, setTemplate] = useState('');
   const [checkCommand, setCheckCommand] = useState('');
   const [checkTimeout, setCheckTimeout] = useState(String(SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS));
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const templates = useQuery({ ...workTemplatesQuery(session.id), enabled: !isSessionActionDisabled(session) });
 
   const [notice, setNotice] = useState('');
@@ -141,6 +169,7 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
   const readOnly = !data || isSessionActionDisabled(session);
   const canManageSchedule = (item: SessionSchedule) => !readOnly || item.mode === 'independent' || Boolean(item.executionContext);
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey }), qc.invalidateQueries({ queryKey: queryKeys.allAutomationSchedules() }), qc.invalidateQueries({ queryKey: queryKeys.allAutomationHistory() })]);
+  const fieldErrors = submitAttempted ? scheduleFieldErrors({ name, prompt, timezone, kind, at, minutes, cron, misfirePolicy, latenessMinutes, checkCommand, checkTimeout }) : {};
   // 只有能主动查询构建状态的 CI 插件支持在 Web 上等待构建；webhook 型的从飞书 /ci 发起。
   const pollingProviders = providers.data?.providers.filter(item => item.polling) ?? [];
   const providerName = (id?: string) => providers.data?.providers.find(item => item.id === id)?.displayName ?? id ?? 'CI';
@@ -192,8 +221,9 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
     const savedCheck = data?.preconditions?.[editing.id];
     if (input.precondition?.command !== savedCheck?.command || input.precondition && input.precondition.timeoutSeconds !== savedCheck?.timeoutSeconds) patch.precondition = input.precondition ?? null;
     return Object.keys(patch).length === 1 ? Promise.resolve({ schedule: editing }) : api.updateSchedule(editing.sessionId, editing.id, patch);
-  }, onSuccess: async () => { await refresh(); setNotice(editing ? editing.ownership?.scope === 'group' ? '计划已更新。改了执行内容时会先停下，由本群成员在飞书里确认后继续。' : '计划已更新。' : '计划已保存，点击「启用」后才会运行。'); setEditing(undefined); setName(''); setPrompt(''); setUntil(''); setDeadline(''); setTemplate(''); setCheckCommand(''); setCheckTimeout(String(SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS)); }, onError: refresh });
+  }, onSuccess: async () => { await refresh(); setNotice(editing ? editing.ownership?.scope === 'group' ? '计划已更新。改了执行内容时会先停下，由本群成员在飞书里确认后继续。' : '计划已更新。' : '计划已保存，点击「启用」后才会运行。'); setSubmitAttempted(false); setEditing(undefined); setName(''); setPrompt(''); setUntil(''); setDeadline(''); setTemplate(''); setCheckCommand(''); setCheckTimeout(String(SCHEDULE_PRECONDITION_DEFAULT_TIMEOUT_SECONDS)); }, onError: refresh });
   const edit = (item: SessionSchedule) => {
+    setSubmitAttempted(false);
     setMode(item.mode ?? 'session'); setMisfirePolicy(item.misfirePolicy ?? 'coalesce'); setLatenessMinutes(item.maxLatenessSeconds ? String(item.maxLatenessSeconds / 60) : '');
     setEditing(item); setName(item.name); setPrompt(item.prompt); setTimezone(item.timezone); setKind(item.trigger.kind); setCondition(item.condition.kind);
     if (item.trigger.kind === 'interval') setMinutes(item.trigger.everySeconds / 60);
@@ -243,31 +273,31 @@ export function SessionAutomationPanel({ session, initialScheduleId, openCreateF
     </div>)}
     {data && (!readOnly || editing && canManageSchedule(editing)) && <details open={editing || openCreateForm ? true : undefined} className="rounded-lg border border-default p-3">
       <summary className="cursor-pointer text-caption font-semibold">{editing ? '编辑计划' : '为此任务创建计划'}</summary>
-      <form className="mt-3 space-y-3" onSubmit={event => { event.preventDefault(); save.mutate(); }}>
+      <form className="mt-3 space-y-3" noValidate onSubmit={event => { event.preventDefault(); setSubmitAttempted(true); const errors = scheduleFieldErrors({ name, prompt, timezone, kind, at, minutes, cron, misfirePolicy, latenessMinutes, checkCommand, checkTimeout }); if (Object.keys(errors).length) { setNotice('请修正标红字段后再保存。'); return; } save.mutate(); }}>
         <Field label="运行模式"><Select value={mode} disabled={editing?.mode === 'independent'} onChange={event => setMode(event.target.value as typeof mode)}><option value="session">沿用当前任务：共享聊天上下文和生命周期</option><option value="fresh">每次新会话：不带聊天历史，结果仍发回这里</option>{(!editing || editing.mode === 'independent') && <option value="independent">独立计划：专用稳定任务与受管工作区</option>}</Select></Field>
         <p className="text-caption text-secondary">{mode === 'independent' ? '只使用下方显式指令，不读取来源聊天的新消息。创建时冻结执行身份、模型、权限和交付位置；Git 仓库创建专用受管 worktree，失败则拒绝创建。资源协调仅覆盖当前实例数据库，其他实例和外部工具不受此约束。' : mode === 'fresh' ? '每次触发在一个新会话里只执行下方指令，不带聊天历史，适合固定的更新、部署、巡检。保存时冻结当前任务的 Agent、目录、模型和权限；上一次的执行会话在下一次触发时归档。来源任务停止或归档后，下一次触发改用新会话。' : '沿用当前任务目录和聊天上下文；来源任务停止或归档后，下一次触发改用新会话。'}{editing?.mode === 'independent' && '独立计划保存后不能切换模式；需要其他模式时创建新计划。'}</p>
         <p className="break-all text-caption text-subtle">执行身份：{editing?.executionContext?.agentId ?? session.agentId} · 模型 {editing?.executionContext?.model ?? session.model ?? 'Agent 默认模型'} · 权限 {editing?.executionContext?.permissionMode ?? session.permissionMode ?? '当前任务权限'} · 目录 {editing?.executionContext?.cwd ?? session.cwd}</p>
-        <Field label="计划名称"><Input required value={name} maxLength={200} onChange={event => setName(event.target.value)}/></Field>
-        <Field label={template ? '工作项目标' : '执行指令'}><Textarea required rows={2} value={prompt} maxLength={20000} onChange={event => setPrompt(event.target.value)}/></Field>
+        <Field label="计划名称" error={fieldErrors.name}><Input required value={name} maxLength={200} onChange={event => setName(event.target.value)}/></Field>
+        <Field label={template ? '工作项目标' : '执行指令'} error={fieldErrors.prompt}><Textarea required rows={2} value={prompt} maxLength={20000} onChange={event => setPrompt(event.target.value)}/></Field>
         {(!!templates.data?.templates?.length || template) && <Field label="每次执行" hint="选择模板后，每次触发以上面的内容为目标启动这个已保存的工作项模板；需要确认的计划仍要人工确认。模板计划只支持沿用当前任务、每次到期执行，不支持完成条件"><Select value={template} onChange={event => setTemplate(event.target.value)}><option value="">执行上面的指令</option>{templates.data?.templates?.map(item => <option key={`${item.id}@${item.version}`} value={`${item.id}@${item.version}`}>启动工作项模板：{item.name}（版本 {item.version}）</option>)}{template && !templates.data?.templates?.some(item => `${item.id}@${item.version}` === template) && <option value={template}>已保存的模板 {template}（当前不可见）</option>}</Select></Field>}
         {!template && <Field label="一直跟进，直到（可选）" hint="每次运行把这个条件告诉 Agent；它确认达成后会停用本计划（需要本轮提供 stop-self，飞书来源的任务支持）。只用于循环计划"><Textarea rows={2} value={until} maxLength={2000} onChange={event => setUntil(event.target.value)} placeholder="例如：PR 已合并且 CI 通过"/></Field>}
         <Field label="截止时间（可选）" hint="按下方时区的当地时间；到点仍未确认完成就自动停用并告知。只用于循环计划"><Input type="datetime-local" value={deadline} onChange={event => setDeadline(event.target.value)}/></Field>
         <Field label="触发方式"><Select value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="at">一次</option><option value="daily">每天</option><option value="weekly">每周</option><option value="interval">固定间隔</option><option value="cron">高级 Cron</option></Select></Field>
         {(kind === 'daily' || kind === 'weekly') && <Field label="执行时间" hint="按下方时区的当地时间执行"><Input type="time" required value={time} onChange={event => setTime(event.target.value)}/></Field>}
         {kind === 'weekly' && <Field label="星期"><Select value={weekday} onChange={event => setWeekday(event.target.value)}>{['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'].map((label, index) => <option key={index} value={index}>{label}</option>)}</Select></Field>}
-        {kind === 'daily' || kind === 'weekly' ? null : kind === 'interval' ? <Field label="间隔分钟数"><Input type="number" min={1} required value={minutes} onChange={event => setMinutes(Number(event.target.value))}/></Field> : kind === 'cron' ? <Field label="Cron 表达式"><Input required value={cron} onChange={event => setCron(event.target.value)}/></Field> : <Field label="指定时区的本地时间"><Input type="datetime-local" required value={at} onChange={event => setAt(event.target.value)}/></Field>}
-        <Field label="时区"><Input required value={timezone} onChange={event => setTimezone(event.target.value)} placeholder="Asia/Shanghai"/></Field>
+        {kind === 'daily' || kind === 'weekly' ? null : kind === 'interval' ? <Field label="间隔分钟数" error={fieldErrors.minutes}><Input type="number" min={1} required value={minutes} onChange={event => setMinutes(Number(event.target.value))}/></Field> : kind === 'cron' ? <Field label="Cron 表达式" error={fieldErrors.cron}><Input required value={cron} onChange={event => setCron(event.target.value)}/></Field> : <Field label="指定时区的本地时间" error={fieldErrors.at}><Input type="datetime-local" required value={at} onChange={event => setAt(event.target.value)}/></Field>}
+        <Field label="时区" error={fieldErrors.timezone}><Input required value={timezone} onChange={event => setTimezone(event.target.value)} placeholder="Asia/Shanghai"/></Field>
         <p className="text-caption text-subtle">夏令时不存在的时间{editing?.dstPolicy.gap === 'shift_forward' ? '顺延' : '跳过'}；重复时间执行{editing?.dstPolicy.overlap === 'second' ? '第二次' : '第一次'}。同一计划不重叠执行，结果未知时优先等待核对。</p>
         <Field label="错过执行时间后"><Select value={misfirePolicy} onChange={event => setMisfirePolicy(event.target.value as typeof misfirePolicy)}><option value="coalesce">恢复后合并补一次，之后回到正常时间</option><option value="skip">跳过错过的时点，等待下个正常时间</option></Select></Field>
-        {misfirePolicy === 'coalesce' && <Field label="补跑有效期（分钟，可选）" hint="留空则不限制；超过有效期的工作跳过"><Input type="number" min={1} step={1} value={latenessMinutes} onChange={event => setLatenessMinutes(event.target.value)}/></Field>}
-        <p className="text-caption text-secondary">保存预览：{preview} · {misfirePolicy === 'skip' ? '错过就跳过' : latenessMinutes ? `只在 ${latenessMinutes} 分钟内合并补一次` : '恢复后最多补一次'}</p>
+        {misfirePolicy === 'coalesce' && <Field label="补跑有效期（分钟，可选）" hint="留空则不限制；超过有效期的工作跳过" error={fieldErrors.latenessMinutes}><Input type="number" min={1} step={1} value={latenessMinutes} onChange={event => setLatenessMinutes(event.target.value)}/></Field>}
+        <p role="status" aria-live="polite" className="text-caption text-secondary">保存后下一次执行：{preview} · {misfirePolicy === 'skip' ? '错过就跳过' : latenessMinutes ? `只在 ${latenessMinutes} 分钟内合并补一次` : '恢复后最多补一次'}</p>
         <Field label="执行条件"><Select value={condition} onChange={event => setCondition(event.target.value as typeof condition)}><option value="always">每次到期执行</option><option value="ci_new_failure" disabled={providers.isSuccess && !pollingProviders.length && condition !== 'ci_new_failure'}>CI 出现新的失败构建时执行{providers.isSuccess && !pollingProviders.length ? '（未安装 CI 插件）' : ''}</option></Select></Field>
         {condition === 'ci_new_failure' && <Field label="检查的工作流（可选）"><Input value={conditionWorkflow} onChange={event => setConditionWorkflow(event.target.value)}/></Field>}
         {condition === 'always' ? <>
           <Field label="前置命令（可选）" hint="到点后先在计划执行目录里运行这条命令：命令成功（退出码为 0）才唤醒 Agent，非 0 跳过这次；超时或无法执行算一次没做成。只带最小环境变量（不含 Agent 配置与密钥），输出保留 4 KB。命令应为快速只读检查，不要在其中启动后台或脱离进程组的进程。留空则每次到期都执行"><Input value={checkCommand} maxLength={2000} onChange={event => setCheckCommand(event.target.value)} placeholder="例如：test -f ready.flag"/></Field>
-          {checkCommand.trim() && <Field label="前置命令超时（秒）"><Input type="number" min={1} max={SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS} step={1} required value={checkTimeout} onChange={event => setCheckTimeout(event.target.value)}/></Field>}
+          {checkCommand.trim() && <Field label="前置命令超时（秒）" error={fieldErrors.checkTimeout}><Input type="number" min={1} max={SCHEDULE_PRECONDITION_MAX_TIMEOUT_SECONDS} step={1} required value={checkTimeout} onChange={event => setCheckTimeout(event.target.value)}/></Field>}
         </> : data?.preconditions?.[editing?.id ?? ''] && <p className="text-caption text-warning">前置命令不能和 CI 条件同时使用；按 CI 条件保存会清除已设的前置命令。</p>}
-        <div className="flex gap-2"><Button type="submit" variant="primary" loading={save.isPending}>保存计划</Button>{editing && <Button onClick={() => setEditing(undefined)}>取消编辑</Button>}</div>
+        <div className="flex gap-2"><Button type="submit" variant="primary" loading={save.isPending}>保存计划</Button>{editing && <Button onClick={() => { setSubmitAttempted(false); setEditing(undefined); }}>取消编辑</Button>}</div>
       </form>
     </details>}
     {data && schedulesWithLatest.map(({ item, latest }) => <div key={item.id} className="rounded-lg border border-default p-3 text-caption">

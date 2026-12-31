@@ -91,6 +91,15 @@ describe('one automation run', () => {
     expect(await screen.findByRole('alertdialog', { name: '确认重新执行？' })).toBeTruthy();
     expect(replay).not.toHaveBeenCalled();
   });
+  it('offers a read-only recovery refresh for blocked runs', async () => {
+    const value: RunDetail = { ...detail, occurrence: { ...detail.occurrence, result: undefined, runStatus: 'blocked', blockReason: 'reconcile_required' } };
+    const { read } = mount(value);
+    await screen.findByRole('region', { name: '单次运行详情' });
+    const readsBefore = read.mock.calls.length;
+    await userEvent.setup({ delay: null }).click(screen.getByRole('button', { name: '重新读取恢复状态' }));
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(readsBefore));
+    expect(screen.getByText(/结果未知不能视为未执行/)).toBeTruthy();
+  });
 
   it('按结果未知结案的运行保留原结论，不再要求核对', async () => {
     mount({ ...detail, occurrence: { ...detail.occurrence, result: undefined, runStatus: 'interrupted', error: '结果未知（已结案）',
