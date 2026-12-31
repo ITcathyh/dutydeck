@@ -18,7 +18,7 @@ import { needsYouLine, needsYouRequest, renderNeedsYouMentions } from './needs-y
 import { codeFenceTracker, limitMarkdownTables, splitTableComponents, tableComponentSource } from './result-tables.js';
 
 // header 的 template 是整条卡宽的饱和色块，一张卡上最重的一块颜色，也是在群里滚动时
-// 唯一能不读字就分出来的东西：蓝=在跑、绿=跑完、红=失败、灰=排队或已取消。
+// 唯一能不读字就分出来的东西：灰=排队或已取消，蓝=在跑，绿=跑完，红=失败。
 // 等人处理的卡在 buildLarkCard 里强制转 orange——橙色在这套配色里没有别的用途，
 // 一眼就能从一片蓝绿里跳出来。
 const statePresentation = {
@@ -812,11 +812,13 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     // 停下来等审批时换成橙色提示，不能让一个转圈图标说「还在跑」。
     const currentTitle = currentGroup ? findCardElement([currentGroup], 'current_title') : undefined;
     if (currentTitle) {
-      currentTitle.icon = waitingForApproval
-        ? { tag: 'standard_icon', token: 'warning_outlined', color: 'orange' }
-        : loadingImageKey
-          ? { tag: 'custom_icon', img_key: loadingImageKey, size: '16px 16px' }
-          : { tag: 'standard_icon', token: 'loading_outlined', color: 'blue' };
+      currentTitle.icon = state === 'queued'
+        ? { tag: 'standard_icon', token: 'time_outlined', color: 'grey' }
+        : waitingForApproval
+          ? { tag: 'standard_icon', token: 'warning_outlined', color: 'orange' }
+          : loadingImageKey
+            ? { tag: 'custom_icon', img_key: loadingImageKey, size: '16px 16px' }
+            : { tag: 'standard_icon', token: 'loading_outlined', color: 'blue' };
     }
     const historyGroups = traceElements.filter(el => el !== currentGroup);
     // 待审批、报错这类要人处理的提示紧跟当前阶段，不排在历史阶段后面。

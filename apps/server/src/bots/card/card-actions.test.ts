@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   availableLarkCardActions,
+  buildLarkConfirmElements,
   buildLarkCardActions,
   buildLarkCardFollowUpActions,
   isLarkCardActionAvailable,
@@ -565,5 +566,19 @@ describe('结果卡续问行：一键续问与每天自动执行', () => {
     for (const element of elements) {
       expect(element).toMatchObject({ tag: 'button', type: 'text', icon: { tag: 'standard_icon', color: 'grey' } });
     }
+  });
+});
+
+describe('通用确认卡的可见上下文', () => {
+  it('pending 卡显示截止时间和操作人范围，settled 卡保留上下文但不恢复按钮', () => {
+    const pending = buildLarkConfirmElements({ confirmId: 'confirm_1', chatId: 'oc_group', body: '改成按需', pending: true,
+      deadline: '2026-12-31 23:59（北京时间）', actorScope: '仅发起人' });
+    expect(pending.map(item => item.element_id)).toEqual(['confirm_body', 'confirm_deadline', 'confirm_actor_scope', 'confirm_actions']);
+    expect(JSON.stringify(pending)).toContain('2026-12-31 23:59（北京时间）');
+    expect(JSON.stringify(pending)).toContain('仅发起人');
+    const settled = buildLarkConfirmElements({ confirmId: 'confirm_1', chatId: 'oc_group', body: '已过期，没有改动。', pending: false,
+      deadline: '2026-12-31 23:59（北京时间）', actorScope: '仅发起人' });
+    expect(settled.map(item => item.element_id)).toEqual(['confirm_body', 'confirm_deadline', 'confirm_actor_scope']);
+    expect(JSON.stringify(settled)).not.toContain('confirm_actions');
   });
 });

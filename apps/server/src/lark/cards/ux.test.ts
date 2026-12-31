@@ -15,8 +15,9 @@ describe('larkUserStatus', () => {
   it('puts the reason in the subtitle and marks recovery and stalled states as stopped', () => {
     expect(larkUserStatus({ state: 'running', label: '排队受阻' })).toMatchObject({ status: 'interrupted', reason: '排队受阻', stopped: true });
     expect(larkUserStatus({ state: 'reconcile_required' })).toMatchObject({ status: 'interrupted', reason: '需要核对', stopped: true });
+    expect(larkUserStatus({ state: 'reconcile_required', label: '结果未知' })).toMatchObject({ status: 'interrupted', reason: '结果未知', stopped: true, template: 'grey' });
     expect(larkUserStatus({ state: 'running', label: '可能卡住' })).toMatchObject({ status: 'running', reason: '可能卡住', stopped: true });
-    expect(larkUserStatus({ state: 'queued', queuePosition: 2 })).toMatchObject({ status: 'running', reason: '排队第 2' });
+    expect(larkUserStatus({ state: 'queued', queuePosition: 2 })).toMatchObject({ status: 'queued', reason: '排队第 2', template: 'grey', tagColor: 'neutral', stopped: false });
   });
 });
 

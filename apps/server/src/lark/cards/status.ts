@@ -8,10 +8,11 @@
 import { takeCodePoints } from '../../bots/card/card-elements.js';
 import { needsYouLine } from './needs-you.js';
 
-export type LarkUserStatus = 'running' | 'attention' | 'completed' | 'failed' | 'interrupted';
+export type LarkUserStatus = 'queued' | 'running' | 'attention' | 'completed' | 'failed' | 'interrupted';
 
-// 标题栏颜色按 5 类状态：进行中 blue、待处理 orange、已完成 green、失败 red、已中断 grey。
+// 标题栏颜色按 6 类状态：排队 grey、进行中 blue、待处理 orange、已完成 green、失败 red、已中断 grey。
 export const larkUserStatusPresentation: Record<LarkUserStatus, { label: string; template: string; tagColor: string }> = {
+  queued: { label: '排队中', template: 'grey', tagColor: 'neutral' },
   running: { label: '进行中', template: 'blue', tagColor: 'blue' },
   attention: { label: '需要你处理', template: 'orange', tagColor: 'orange' },
   completed: { label: '已完成', template: 'green', tagColor: 'green' },
@@ -70,7 +71,7 @@ export function larkUserStatus(input: LarkUserStatusInput): LarkUserStatusView {
   if (label && recoveryLabels.has(label)) return view('interrupted', label, true);
   if (label === stalledLabel) return view('running', label, true);
   if (input.state === 'queued') {
-    return view('running', input.queuePosition && input.queuePosition > 0 ? `排队第 ${input.queuePosition}` : detail ?? '排队中');
+    return view('queued', input.queuePosition && input.queuePosition > 0 ? `排队第 ${input.queuePosition}` : detail ?? '排队中');
   }
   return view('running', detail);
 }

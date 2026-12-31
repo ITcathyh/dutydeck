@@ -1285,8 +1285,8 @@ describe('Lark process/result 双卡布局（cardKind）', () => {
     expect(String(failed.body.elements[0].element_id)).toMatch(/^trace_group_/);
 
     const queued: any = buildLarkCard({ cardKind: 'process', state: 'queued', taskName: '构建', elements });
-    // 排队也是「进行中」，排队本身写在副标题里。
-    expect(queued.header.text_tag_list[0]).toMatchObject({ text: { content: '进行中' }, color: 'blue' });
+    // 排队使用独立的灰色状态，不复用进行中的蓝色语义。
+    expect(queued.header.text_tag_list[0]).toMatchObject({ text: { content: '排队中' }, color: 'neutral' });
     expect(queued.header.subtitle.content).toContain('排队中');
     expect(byId(queued, 'task_overview')).toBeUndefined();
   });
@@ -1323,7 +1323,7 @@ describe('Lark process/result 双卡布局（cardKind）', () => {
     expect(card.header.title).toMatchObject({ tag: 'plain_text', content: '**bold** [x](https://a) <at id=all></at>' });
     expect(card.header.subtitle).toMatchObject({ tag: 'plain_text', content: '排队中' });
     expect(card.header.text_tag_list[1].text).toEqual({ tag: 'plain_text', content: 'Agent <font color=red>red</font>' });
-    expect(card.header.text_tag_list[0].text).toEqual({ tag: 'plain_text', content: '进行中' });
+    expect(card.header.text_tag_list[0].text).toEqual({ tag: 'plain_text', content: '排队中' });
     expect(JSON.stringify(card.body)).not.toContain('bold');
   });
 
@@ -1855,14 +1855,14 @@ describe('Agent name header badge', () => {
       expect(card.header.subtitle).toBeUndefined();
     } else expect(card.header).toBeUndefined(); // collapsed completion receipt
     const queued: any = buildLarkCard({ ...input, state: 'queued', showAgentName: true, queuePosition: 2 });
-    expect(queued.header.text_tag_list.map((tag: any) => tag.text.content)).toEqual(['进行中', 'CCFlash']);
+    expect(queued.header.text_tag_list.map((tag: any) => tag.text.content)).toEqual(['排队中', 'CCFlash']);
     expect(queued.header.subtitle.content).toContain('排队');
     expect(queued.header.subtitle.content).not.toContain('CCFlash');
   });
 
   it.each([false, true])('keeps visibility %s and status reasons in oversized fallback cards', showAgentName => {
     const card: any = buildLarkCard({ cardKind: 'result', state: 'queued', showAgentName, agentName: 'CCFlash（Claude Code / CPA）', elements: [{ tag: 'markdown', content: 'x'.repeat(40_000) }] });
-    expect(card.header.text_tag_list.map((tag: any) => tag.text.content)).toEqual(showAgentName ? ['进行中', 'CCFlash'] : ['进行中']);
+    expect(card.header.text_tag_list.map((tag: any) => tag.text.content)).toEqual(showAgentName ? ['排队中', 'CCFlash'] : ['排队中']);
     expect(card.header.subtitle.content).toContain('排队');
     expect(JSON.stringify(card)).not.toContain('CPA');
     expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(larkCardSafeLimits.bytes);
