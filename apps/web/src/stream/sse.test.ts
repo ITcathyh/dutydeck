@@ -133,6 +133,22 @@ describe('SessionStream', () => {
     stream.close();
   });
 
+  it('接收业务 error 和紧随其后的输出，不触发断线重连', () => {
+    const { stream, statuses, events } = makeStream();
+    stream.start();
+    const source = MockEventSource.instances[0]!;
+    source.open();
+    const frames = [makeEvent(8), makeEvent(9, 'error', { message: '执行失败' }), makeEvent(10)];
+    source.emit('text', frames[0]!);
+    source.onerror?.(new MessageEvent('error', { data: JSON.stringify(frames[1]) }));
+    source.emit('error', frames[1]!);
+    source.emit('text', frames[2]!);
+    expect(events).toEqual(frames);
+    expect(statuses).toEqual(['open']);
+    expect(source.closed).toBe(false);
+    stream.close();
+  });
+
   it('onerror 后状态 reconnecting，退避 1000ms 后重连', () => {
     const { stream, statuses } = makeStream();
     stream.start();

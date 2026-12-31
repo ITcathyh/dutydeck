@@ -1374,6 +1374,25 @@ describe('Feishu workflows through coordinator, Runtime and persistent storage',
     await h.completed();
   });
 
+  it.each([true, false])('counts only unresolved tasks in /status and /tasks (resolved=%s)', async resolvedUnknown => {
+    const h = await harness();
+    await h.coordinator.handle(event('om_task', '检查报告'), h.config);
+    await h.completed();
+    const [session] = await h.runtime.listSessions();
+    const [original] = await h.runtime.getTasks(session.id);
+    const task = { ...original, status: 'reconcile_required' as const };
+    vi.spyOn(h.runtime, 'getTask').mockResolvedValue(task);
+    vi.spyOn(h.runtime, 'getTasks').mockResolvedValue([task]);
+    vi.spyOn(h.runtime, 'getInboxTasks').mockResolvedValue([{ ...task, resolvedUnknown }]);
+    await h.coordinator.handle(event('om_status', '/status'), h.config);
+    const status = [...h.cards.values()].find(card => card.taskName === '任务状态');
+    expect(status.markdown).toContain('**需要核对**：' + (resolvedUnknown ? 0 : 1) + ' 条');
+    await h.coordinator.handle(event('om_tasks', '/tasks'), h.config);
+    const card = JSON.stringify([...h.cards.values()].find(item => item.taskId === 'om_tasks'));
+    expect(card).toContain(resolvedUnknown ? '结果未知' : '需要核对');
+    if (resolvedUnknown) expect(card).not.toContain('需要核对');
+  });
+
   it('shows approval blockers in /status, /queue and queue summaries while decisions require the original card', async () => {
     const h = await harness('permission');
     await h.coordinator.handle(event('om_task', '修改实现'), h.config);

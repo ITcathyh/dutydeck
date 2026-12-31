@@ -65,7 +65,7 @@ export const handlePr: ChatCommandHandler = async (ctx) => {
   if (!event.senderOpenId || !await ctx.isOperatorAllowed(config, event.senderOpenId, event.chatId, sessionId)) throw new Error('当前账号没有操作此任务的权限。');
   // `/pr follow <链接或编号>` 认领已有的 PR；其余参数仍是新 PR 的标题。
   const [subcommand, link, ...extra] = route.args;
-  if (subcommand === 'follow' && link && !extra.length && /^(?:[#!]?\d{1,9}|https?:\/\/\S+)$/i.test(link)) {
+  if (event.agentAction !== 'pr.open' && subcommand === 'follow' && link && !extra.length && /^(?:[#!]?\d{1,9}|https?:\/\/\S+)$/i.test(link)) {
     const card = buildPullRequestFollowCard(await pullRequests.follow(sessionId, { pullRequest: link }, event.senderOpenId));
     await replyCard(card.title, card.markdown, { elements: card.elements });
     return 'handled';

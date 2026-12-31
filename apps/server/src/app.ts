@@ -652,6 +652,7 @@ export async function buildApp(runtime: DutydeckRuntime, options: BuildAppOption
     const availability = (supported: boolean) => !driver ? 'unverified' : supported ? 'available' : 'unavailable';
     return {
       observedAt: new Date().toISOString(), protocol: session.protocol,
+      steering: availability(runtime.supportsSteering(request.params.id)),
       structuredApproval: availability(typeof driver?.resolvePermission === 'function'),
       terminal: availability(typeof driver?.createTerminalStream === 'function'),
       turnRecovery: driver && !driver.recover ? 'unavailable' : 'unverified',

@@ -84,7 +84,7 @@ export const MAX_SYNC_DISPATCHES = 200;
 export const syncRequestSchema = z.object({ dispatches: z.array(z.string().max(64)).max(MAX_SYNC_DISPATCHES) }).strict();
 export const dispatchOutcomeSchema = z.object({
   id: z.string().max(64),
-  state: z.enum(['accepted', 'failed']),
+  state: z.enum(['accepted', 'failed', 'unknown']),
   sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
   taskId: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/).optional(),
   taskStatus: z.enum(taskStatuses).optional(),

@@ -481,7 +481,7 @@ function referencedBy(paths: string[], dirs: string[]): boolean {
  * 仍是旧版本 cli.js 的路径（dutydeck_relay_command），所以任何运行中进程的 cwd、命令行、环境变量或已映射
  * 文件还引用着的目录都不删；看不了进程就只清 `.partial`。
  */
-function pruneReleases(releases: string, previous: string | undefined, processPaths: () => string[] | undefined, warn: (message: string) => void, opts: PruneOptions = {}): PruneResult {
+function pruneReleases(releases: string, previous: string | undefined, processPaths: () => string[] | undefined, warn: (message: string) => void, opts: PruneOptions = {}, alias = releases): PruneResult {
   const result: PruneResult = { removed: [], inUse: [], freedBytes: 0 };
   const names = readdirSync(releases, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
   for (const name of names.filter(name => PARTIAL_NAME.test(name))) {
@@ -489,7 +489,8 @@ function pruneReleases(releases: string, previous: string | undefined, processPa
     else removeEntry(join(releases, name), name, 'partial', result, opts);
   }
   const real = realpathSync(releases);
-  const keep = new Set([currentRelease(releases), previous, ...recordedReleases(join(dirname(releases), 'deployments'))].flatMap(path => {
+  const records = [...new Set([dirname(real), dirname(alias)])].flatMap(root => recordedReleases(join(root, 'deployments')));
+  const keep = new Set([currentRelease(releases), previous, ...records].flatMap(path => {
     try { return path ? [realpathSync(path)] : []; } catch { return []; }
   }));
   const candidates = names.filter(name => RELEASE_NAME.test(name)).sort().reverse().slice(opts.keep ?? RELEASES_TO_KEEP).filter(name => !keep.has(join(real, name)));
@@ -500,7 +501,7 @@ function pruneReleases(releases: string, previous: string | undefined, processPa
     return result;
   }
   for (const name of candidates) {
-    if (referencedBy(paths, [join(releases, name), join(real, name)])) result.inUse.push(name);
+    if (referencedBy(paths, [join(alias, name), join(real, name)])) result.inUse.push(name);
     else removeEntry(join(releases, name), name, 'release', result, opts);
   }
   return result;
@@ -539,8 +540,8 @@ function pruneRecords(deployments: string, current: string, previous: string | u
     if (name === current || name === previous) continue;
     const path = join(deployments, name);
     if (!marked(name)) {
-      // 没有 deploy 的标记：内容不明。没有 manifest 又刚改过的可能是正在进行的部署；还被进程引用的也不动。
-      if (!existsSync(join(path, 'manifest.json')) && recentlyModified(path, opts)) { opts.report?.skipped.push(name); continue; }
+      // 没有 deploy 的标记：内容不明。刚改过的可能是正在进行的部署；还被进程引用的也不动。
+      if (recentlyModified(path, opts)) { opts.report?.skipped.push(name); continue; }
       if (!pathsRead) { paths = processPaths?.(); pathsRead = true; }
       if (!paths || referencedBy(paths, [path, join(realpathSync(deployments), name)])) { opts.report?.skipped.push(name); continue; }
     }
@@ -593,16 +594,26 @@ async function resolveTarget(options: DeployCliOptions, deps: DeployDeps): Promi
   }
   const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
   const unit = options.unit ?? text(deployment?.unit) ?? AUTOSTART_LINUX_UNIT;
+  if (options.unit && text(deployment?.unit) && deployment?.unit !== options.unit) {
+    return { error: `运行记录属于 ${deployment?.unit}，与指定的 unit ${unit} 不一致。` };
+  }
   const found = deps.service ? undefined : await unitRuntime(unit, deps);
   if (found && 'error' in found && (options.restart !== false || options.printUnit)) return { error: found.error };
   const service = found && !('error' in found) ? found : undefined;
+  if (service && options.runtime && (!existsSync(service.root) || realpathSync(options.runtime) !== realpathSync(service.root))) {
+    return { error: `--runtime 与 unit ${unit} 的工作目录不一致。` };
+  }
+  const address = text(deployment?.address);
+  if (options.unit && address && service?.endpoint.address && !options.port && URL.parse(address)?.port !== URL.parse(service.endpoint.address)?.port) {
+    return { error: `运行记录中的端口与 unit ${unit} 不一致。` };
+  }
   const script = service?.script;
   const fromUnit = script && script.endsWith(join(sep, 'current', 'dist', 'cli.js')) ? resolve(script, '../../..') : undefined;
   const root = options.runtime ?? service?.root;
   const releases = options.releases ?? fromUnit ?? (root ? join(root, '.dutydeck', 'releases') : undefined);
   if (!releases) return { error: '确定不了发布目录，用 --releases 指定。' };
   const endpoint: RuntimeEndpoint = deployment
-    ? { address: text(deployment.address), database: text(deployment.databasePath), authEnabled: service?.endpoint.authEnabled }
+    ? { address, database: text(deployment.databasePath), authEnabled: service?.endpoint.authEnabled }
     : { ...service?.endpoint };
   if (options.port !== undefined) {
     const port = Number(options.port);
@@ -614,7 +625,7 @@ async function resolveTarget(options: DeployCliOptions, deps: DeployDeps): Promi
   return {
     unit,
     releases: resolve(releases),
-    deployments: join(dirname(resolve(releases)), 'deployments'),
+    deployments: join(dirname(existsSync(releases) ? realpathSync(releases) : resolve(releases)), 'deployments'),
     endpoint,
     execPath: options.node ?? service?.execPath ?? process.execPath,
     ...(options.runtime ? { runtime: resolve(options.runtime) } : {}),
@@ -1046,17 +1057,20 @@ export interface DeployPruneResult {
 const IN_PROGRESS_WINDOW_MS = 60 * 60 * 1000;
 
 /** current 指向的版本的上一版：优先取它的部署记录里写的 previous_release，没有就取名字上紧邻的更早一个。 */
-function rollbackTarget(releases: string, deployments: string): string | undefined {
+function rollbackTarget(releases: string, alias: string): string | undefined {
   const current = currentRelease(releases);
   if (!current) return undefined;
-  try {
-    for (const entry of readdirSync(deployments, { withFileTypes: true }).filter(entry => entry.isDirectory())) {
+  for (const root of new Set([dirname(releases), dirname(alias)])) {
+    const deployments = join(root, 'deployments');
+    let entries;
+    try { entries = readdirSync(deployments, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries.filter(entry => entry.isDirectory())) {
       try {
         const manifest = JSON.parse(readFileSync(join(deployments, entry.name, 'manifest.json'), 'utf8')) as Record<string, unknown>;
-        if (typeof manifest.release === 'string' && typeof manifest.previous_release === 'string' && resolve(manifest.release) === current) return manifest.previous_release;
+        if (typeof manifest.release === 'string' && typeof manifest.previous_release === 'string' && realpathSync(manifest.release) === realpathSync(current)) return manifest.previous_release;
       } catch { /* 手工部署的记录，没有可读的 manifest */ }
     }
-  } catch { /* 没有部署记录目录 */ }
+  }
   return readdirSync(releases, { withFileTypes: true }).filter(entry => entry.isDirectory() && RELEASE_NAME.test(entry.name))
     .map(entry => join(releases, entry.name)).sort().reverse().find(path => path < current);
 }
@@ -1081,9 +1095,11 @@ export async function runDeployPrune(options: DeployPruneCliOptions, deps: Deplo
     if ('error' in target) return { ...base, error: target.error };
     releases = target.releases;
   }
-  const deployments = join(dirname(releases), 'deployments');
-  if (!existsSync(releases)) return { ...base, releases, deployments, error: `发布目录 ${releases} 不存在。` };
+  if (!existsSync(releases)) return { ...base, releases, deployments: join(dirname(releases), 'deployments'), error: `发布目录 ${releases} 不存在。` };
 
+  const alias = releases;
+  releases = realpathSync(releases);
+  const deployments = join(dirname(releases), 'deployments');
   const lock = acquireDeployLock(releases);
   if ('error' in lock) return { ...base, releases, deployments, error: lock.error };
   try {
@@ -1093,11 +1109,11 @@ export async function runDeployPrune(options: DeployPruneCliOptions, deps: Deplo
       protectRecentMs: IN_PROGRESS_WINDOW_MS, now: (deps.now ?? Date.now)(), report
     };
     const processPaths = deps.processPaths ?? readProcessPaths;
-    const previous = rollbackTarget(releases, deployments);
+    const previous = rollbackTarget(releases, alias);
     const current = currentRelease(releases);
     let inUse: string[] = [];
     try {
-      inUse = pruneReleases(releases, previous, processPaths, warn, opts).inUse;
+      inUse = pruneReleases(releases, previous, processPaths, warn, opts, alias).inUse;
       if (existsSync(deployments)) pruneRecords(deployments, current ? basename(current) : '', previous && basename(previous), undefined, opts, processPaths);
     } catch (error) {
       report.errors.push(errorMessage(error));

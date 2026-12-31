@@ -11,7 +11,7 @@ import { createRepositories } from '@dutydeck/storage';
 import { DutydeckRuntime, type AgentDriver } from '@dutydeck/runtime';
 import type { AgentConfig } from '@dutydeck/shared';
 import { larkBotsConfigKey, type StoredLarkConfig } from '../../bots/config.js';
-import type { LarkInboxRecord } from '../inbox/task-inbox.js';
+import { LarkTaskInbox, larkConfirmationInputDigest, type LarkInboxRecord } from '../inbox/task-inbox.js';
 import type { LarkMessageEvent } from '../listener/listener.js';
 import { larkStartBlockKey } from './turn-request.js';
 
@@ -390,6 +390,16 @@ describe('撤回不影响别人发起的任务', () => {
     await h.repos.config.set(`lark.inbox.${h.config.appId}.om_2`, JSON.stringify({ appId: h.config.appId, event: original, boot: 'previous', state: 'ignored', receivedAt: new Date().toISOString() }));
     return { ...original, ...bob, authorization: { strength: 'explicit' as const, via: 'participation_confirmed' as const } };
   };
+  it('刚写入确认就退出，重启后以确认人的身份派发一次', async () => {
+    const h = await harness();
+    const confirmed = await ignored(h);
+    await new LarkTaskInbox(h.repos.config).claim(h.config.appId, confirmed, true, {
+      ...bob, authorization: confirmed.authorization, confirmedInputDigest: larkConfirmationInputDigest(confirmed)
+    });
+    await h.restart();
+    await vi.waitFor(async () => expect(await h.record('om_2')).toMatchObject({ state: 'accepted', event: bob }));
+    expect(await h.statusOf('帮忙看下这个')).toHaveLength(1);
+  });
   it('别人确认后以自己身份发起的，原作者撤回不取消它', async () => {
     const h = await harness();
     await h.accepted('om_1', '第一件事', bob);

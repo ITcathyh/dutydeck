@@ -45,7 +45,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, on
   defaultMode?: 'queue' | 'steer'; onDefaultModeChange?(mode: 'queue' | 'steer'): void;
   /** 本该插话但当前 Agent 不支持，已改为排队。 */
   steerUnavailable?: boolean;
-  /** 当前 Agent 可能支持插话（ACP）；为假时不提供「插话」。 */
+  /** 当前 Agent 可能支持插话；为假时不提供「插话」。 */
   injectingTaskId?: string; steerable?: boolean; onInjectQueued?(taskId: string): void;
   /** 当前一轮停在这条审批上：排队指令标为被审批阻塞，并可直接拒绝它。 */
   blockingPermissionId?: string; rejectingPermission?: boolean; onRejectPermission?(permissionId: string): void;
@@ -74,7 +74,8 @@ export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, on
 
   const busy = busyStates.has(state);
   const blockedPlan = planFirst && session?.source === 'lark';
-  const canSend = !blockedPlan && modelReadiness.kind === 'ready' && (value.trim().length > 0 || references.length > 0) && !sending && !['starting', 'interrupting', 'stopped', 'failed'].includes(state);
+  const planWithSkills = planFirst && references.some(reference => reference.kind === 'skill');
+  const canSend = !planWithSkills && !blockedPlan && modelReadiness.kind === 'ready' && (value.trim().length > 0 || references.length > 0) && !sending && !['starting', 'interrupting', 'stopped', 'failed'].includes(state);
   const modelLabel = modelReadiness.kind === 'ready' ? currentModel || '默认模型' : modelReadiness.label;
   const sendLabel = modelReadiness.kind === 'ready' ? busy ? mode === 'interrupt' ? '停止当前执行并发送' : mode === 'steer' && steerable ? '立即插话' : '加入队列' : '发送消息' : modelReadiness.reason;
   const query = slashQuery(value, textarea.current?.selectionStart ?? value.length);
@@ -89,7 +90,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, on
   }, [advertisedCommands, models.length, onCreateTask, onOpenHelp, onRestart, onShowStatus, queuedTasks.length, reasoningEfforts.length, session]);
   // 别名也参与过滤：输入 /stop 必须能找到 cancel，否则别名等于不存在。
   const visibleCommands = commands.filter(command => query === undefined || command.name.toLowerCase().includes(query) || command.aliases.some(alias => alias.toLowerCase().includes(query)) || command.description.toLowerCase().includes(query));
-  const visibleSkills = skills.filter(skill => query === undefined || skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query));
+  const visibleSkills = planFirst ? [] : skills.filter(skill => query === undefined || skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query));
   const commandPanel = panel === 'commands' || (query !== undefined && panel === undefined && !slashDismissed);
 
   // 斜杠查询消失（清空输入、把 / 删掉）时解除「已收起」记忆，下次再打 / 还要能自动弹。
@@ -100,7 +101,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, on
     这里两道都上：open 直接与触发器可见性挂钩（菜单不可能比按钮活得久），
     同时把 modeOpen 状态收回来，免得下次按钮出现时菜单自己弹开。
   */
-  const modeTriggerVisible = busy && Boolean(value.trim());
+  const modeTriggerVisible = !planFirst && busy && Boolean(value.trim());
   useEffect(() => { if (!modeTriggerVisible) setModeOpen(false); }, [modeTriggerVisible]);
 
   const slashTrigger = usePopoverTrigger(commandPanel, 'menu');
@@ -157,6 +158,7 @@ export function Composer({ planFirst = false, onPlanFirstChange, defaultMode, on
 
   return <div className="bg-gradient-to-t from-canvas via-canvas to-transparent ui-composer-dock pt-7"><div className="ui-thread">
     {blockedPlan && <div role="alert" className="mb-2 text-caption text-secondary">这份草稿选择了先出计划。飞书会话请在飞书发送 /plan；如需直接执行，<button type="button" className="text-action underline" onClick={() => onPlanFirstChange?.(false)}>改为普通消息</button>。</div>}
+    {planWithSkills && !blockedPlan && <div role="alert" className="mb-2 text-caption text-secondary">先出计划不支持 Skill。请移除技能引用，或关闭「先出计划」后发送。</div>}
     <NowStatusStrip state={state} blockingPermissionId={blockingPermissionId}/>
     {onEditQueued && retryQueuedEdits.map(task => <div key={task.id} className="mx-4 flex items-center gap-2 rounded-md border border-default bg-surface px-3.5 py-1.5 text-caption text-secondary">
       <span className="min-w-0 flex-1 truncate">{task.prompt}</span>

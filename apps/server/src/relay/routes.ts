@@ -235,17 +235,13 @@ export function registerRelayRoutes(app: FastifyInstance, options: RelayRoutesOp
         // Flush the explicit deferred result before ending the original driver turn.
         // The expected task fence prevents a late response from interrupting another turn.
         await runtime.deferTurn(capability.sessionId, owner.taskId, outcome.askId, false, owner.attemptId);
-        deferredTurns.set(outcome.askId, { sessionId: capability.sessionId, taskId: owner.taskId, attemptId: owner.attemptId });
-        reply.raw.once('finish', () => {
-          const turn = deferredTurns.get(outcome.askId)!;
-          // Supported CLI clients ACK after flushing their explicit result. Unknown
-          // clients cannot keep executing indefinitely by omitting that handshake.
-          turn.timer = setTimeout(() => {
-            app.log.warn({ askId: outcome.askId }, 'Deferred confirmation was not acknowledged; ending original turn');
-            void endDeferredTurn(outcome.askId);
-          }, 5_000);
-          turn.timer.unref();
-        });
+        // A disconnected caller may never emit finish. Only an explicit ACK ends the wait early.
+        const timer = setTimeout(() => {
+          app.log.warn({ askId: outcome.askId }, 'Deferred confirmation was not acknowledged; ending original turn');
+          void endDeferredTurn(outcome.askId);
+        }, 5_000);
+        timer.unref();
+        deferredTurns.set(outcome.askId, { sessionId: capability.sessionId, taskId: owner.taskId, attemptId: owner.attemptId, timer });
       }
       if (outcome.status === 'answered' && (controller.signal.aborted || guard && guard(owner) !== 'available')) return { status: 'cancelled', askId: outcome.askId, reason: '原执行轮已结束或无法核实。' };
       return outcome;

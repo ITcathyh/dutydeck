@@ -97,7 +97,7 @@ export const startedByAnother = (record: LarkInboxRecord) =>
   record.originalEvent !== undefined && record.originalEvent.senderOpenId !== record.event.senderOpenId;
 const prefix = (appId: string) => `lark.inbox.${appId}.`;
 
-async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
+export async function readInboxRecord(store: ConfigRepository, appId: string, messageId: string): Promise<LarkInboxRecord | undefined> {
   const raw = await store.get(prefix(appId) + messageId);
   return raw ? JSON.parse(raw) as LarkInboxRecord : undefined;
 }

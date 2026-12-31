@@ -511,6 +511,10 @@ export async function sendLarkResult(
     const route = resultRoute(service, target, input.idempotencyKey, store);
     const { images, ...concurrency } = options;
     input = await withResultPresentation(input, store, images, beforeSend);
+    if (await store?.get(`lark.delivery.${sentResultKey(input, downgradedResultKey(input.idempotencyKey))}.summary`)) {
+      const confirmed = await readConfirmedLarkResult(service, target, input, log, store);
+      if (confirmed) return confirmed;
+    }
     const attempt = async (forceAttachment: boolean) => {
       const prepared = await prepareLarkResult(service, target, input, log, store, beforeSend, forceAttachment, route);
       try { return { sent: { ...await sendPreparedLarkResult(service, target, prepared, log, route, store, beforeSend, concurrency), ...larkResultPresentation(input) } }; }

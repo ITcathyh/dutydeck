@@ -252,19 +252,18 @@ function parseAssignedTasks(payload: unknown): { tasks: LarkAssignedTask[]; page
 }
 
 /** 读取分配给本机器人的未完成任务（以 bot 身份调用时 my_tasks 即「分配给本机器人的」）。 */
-async function listAssignedTasks(client: LarkTaskAgentClient, pageSize: number): Promise<LarkAssignedTask[]> {
+async function listAssignedTasks(client: LarkTaskAgentClient, pageSize: number, pageToken?: string) {
   const collected: LarkAssignedTask[] = [];
-  let pageToken: string | undefined;
   // 上限 20 页：翻页标记异常时也不会把轮询卡成死循环。
   for (let page = 0; page < 20; page += 1) {
     const query = new URLSearchParams({ type: 'my_tasks', completed: 'false', page_size: String(pageSize), user_id_type: 'open_id' });
     if (pageToken) query.set('page_token', pageToken);
     const { tasks, pageToken: next } = parseAssignedTasks(await client.callOpenApi(`${larkTaskAgentPaths.listTasks}?${query}`, { method: 'GET' }));
     collected.push(...tasks);
-    if (!next) break;
     pageToken = next;
+    if (!next) break;
   }
-  return collected;
+  return { collected, pageToken };
 }
 
 // Storage runtime control excludes other live processes sharing this database.
@@ -300,8 +299,14 @@ export async function claimLarkTaskDispatches(input: {
   const now = input.now ?? Date.now;
   const dispatches: LarkTaskDispatch[] = [];
   const skipped: string[] = [];
+  const cursorKey = `lark.taskagent_cursor.${input.appId}`;
+  const cursor = await input.store.get(cursorKey);
+  const { collected, pageToken } = await listAssignedTasks(input.client, config.pageSize, cursor).catch(async error => {
+    if (cursor) await input.store.compareAndSet!(cursorKey, cursor, '');
+    throw error;
+  });
   try {
-    for (const task of await listAssignedTasks(input.client, config.pageSize)) {
+    for (const task of collected) {
       const dispatch = buildLarkTaskDispatch({ appId: input.appId, task, chatId: config.chatId });
       const current = await input.store.get(dispatch.ledgerKey);
       let activeClaim = false;
@@ -322,6 +327,7 @@ export async function claimLarkTaskDispatches(input: {
       if (await input.store.compareAndSet(dispatch.ledgerKey, current, record)) dispatches.push({ ...dispatch, claimValue: record });
       else skipped.push(task.guid);
     }
+    if (cursor || pageToken) await input.store.compareAndSet(cursorKey, cursor, pageToken ?? '');
   } catch (error) {
     // A partial batch has not reached the caller and cannot be handed off.
     for (const dispatch of dispatches) await releaseLarkTaskClaim(input.store, dispatch.ledgerKey, dispatch.claimValue)

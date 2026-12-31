@@ -73,15 +73,16 @@ export function NewSessionDialog({ open, onClose, onOpenAgentSetup, onImport, ag
     if (!pending && !createdSession && !agentModels.isFetching && reasoningEffort && validReasoningEffort === false) update({ reasoningEffort: '' });
   }, [pending, createdSession, agentModels.isFetching, reasoningEffort, validReasoningEffort, update]);
   // 从主服务的页面可以直接选另一台机器；已经在看某台机器时，新任务就在那台机器上。
-  const instances = useQuery({ ...instancesQuery(), enabled: open && mode === 'task' && !currentInstance() });
-  const hasNodes = Boolean(instances.data?.instances?.some(item => item.kind === 'node'));
-  const nodes = useQuery({ ...nodesQuery(), enabled: open && mode === 'task' && !currentInstance() && hasNodes });
+  const canChooseMachine = open && mode === 'task' && !currentInstance();
+  const instances = useQuery({ ...instancesQuery(), enabled: canChooseMachine });
+  const hasNodes = canChooseMachine && Boolean(instances.data?.instances?.some(item => item.kind === 'node'));
+  const nodes = useQuery({ ...nodesQuery(), enabled: hasNodes });
   const [machineId, setMachineId] = useState('');
   if (!open) return null;
 
-  const machines = nodes.data?.nodes ?? [];
+  const machines = hasNodes ? nodes.data?.nodes ?? [] : [];
   const machine = createdSession ? undefined : machines.find(item => item.id === machineId);
-  const machineSelect = (disabled: boolean) => hasNodes && machines.length > 0 && !createdSession ? <SelectField label="机器">
+  const machineSelect = (disabled: boolean) => machines.length > 0 && !createdSession ? <SelectField label="机器">
     <CompactSelect value={machine?.id ?? ''} options={[{ value: '', label: '主服务' }, ...machines.map(item => ({ value: item.id, label: item.name, meta: item.online ? undefined : '离线' }))]} placeholder="选择机器" disabledText="" disabled={disabled} onChange={setMachineId}/>
   </SelectField> : null;
   if (machine) return <NodeTaskDialog key={machine.id} node={machine} goal={goal} onGoalChange={value => update({ goal: value })} machineSelect={machineSelect} onClose={onClose}

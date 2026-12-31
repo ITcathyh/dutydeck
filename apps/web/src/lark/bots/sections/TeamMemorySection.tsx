@@ -288,7 +288,7 @@ function Entries({ appId }: { appId: string }) {
         open={Boolean(removing)}
         tone="danger"
         title={`删除 #${removing?.number}？`}
-        description="正文和原话会清空，不能恢复。只是不想再用的话，选“不采用”或“结束”。"
+        description="这条记忆的正文和附带的原话会清空，不能恢复。近 7 天的原始群消息单独保留，在获准的内部群中仍可能被引用，已撤回的消息除外。只是不想再用的话，选“不采用”或“结束”。"
         confirmLabel="确认删除"
         busy={act.isPending}
         onCancel={() => setRemoving(undefined)}

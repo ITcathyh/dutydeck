@@ -196,6 +196,9 @@ describe('团队记忆内容', () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: '删除 #1' }));
     const dialog = screen.getByRole('alertdialog', { name: '删除 #1？' });
+    expect(dialog.textContent).toContain('近 7 天的原始群消息');
+    expect(dialog.textContent).toContain('仍可能被引用');
+    expect(dialog.textContent).toContain('已撤回');
     expect(api_.act).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(screen.queryByRole('alertdialog')).toBeNull();

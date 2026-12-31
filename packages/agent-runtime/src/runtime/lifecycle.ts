@@ -90,7 +90,10 @@ export class SessionLifecycle {
       const unverified = await this.takeUnverified(id);
       // 终端存活未知时账本不允许改成「启动中」，核对出结果之前保持原状态。
       if (!unverified) await this.deps.saveState(session, 'starting');
-      const driver = unverified ?? await this.deps.supervisor.reconnect(session, false);
+      const driver = unverified ?? await this.deps.supervisor.reconnect(session, false).catch(async error => {
+        if (this.mutations.valid() && (await this.deps.repos.sessions.get(id))?.state === 'starting') await this.deps.saveState(session, state, stateError ?? undefined);
+        throw error;
+      });
       const owned=this.deps.localResources.get(driver),token=this.mutations.current();
       await this.deps.supervisor.driverOperation(driver, async () => {
         const operation=owned?.controlled?.beginResume(()=>this.mutations.valid(token));

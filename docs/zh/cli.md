@@ -69,6 +69,8 @@ dutydeck doctor
 
 ### setup、首启与终端预检
 
+向导按 Node 实际加载 .env 的规则保存引号和反斜杠。值包含换行或无法原样保存时，向导报错并保留原文件。
+
 `dutydeck setup` 在检测到需要 tmux 的终端 Agent 时做一次私有 socket 预检；失败只在结果里增加一行警告，仍写入配置。预检读取 `dutydeck.terminal_backend` 时只读打开现有 SQLite，数据库不存在、`configs` 表或设置键缺失时沿用 tmux 默认值，不建库、不迁移，也不写控制表；设置值无效时提示读取失败且不执行 tmux 预检。`dutydeck doctor` 的 `terminal.backend` 检查会定位到命令缺失、版本执行失败、会话建退失败或清理失败，并给出安装或 `PATH` 修复提示；它不会自动安装 tmux，也不会连接或终止默认 tmux server。所有调用都使用 `-f /dev/null`，`XDG_CONFIG_HOME` 指向私有目录，测试会话只运行受控存活命令，不加载系统或用户 tmux 配置。纯 ACP 配置只显示终端后端说明，Herdr 配置不把 tmux 缺失当成故障。
 
 机器人配置完成后，交互式 setup 会用默认 No 的专用问题询问是否验证飞书收发；拒绝则不监听也不发送。同意并启动临时监听后，终端显示一次性 UUID，请在飞书里私聊机器人发送这段验证码。只有在有界时间内收到包含本次 UUID 的用户私聊，机器人才回复该消息并携带同一 UUID。回复被飞书接受表示「入站通过、出站已发送」，仍需你在飞书确认收到；超时则入站未验证，且不发送任何消息。`--yes`、非交互和 `--json` 不进入该验证。此流程不改变机器人权限，也不持久化用户 open_id。
@@ -182,6 +184,7 @@ dutydeck node revoke node-1a2b3c4d                   # 立即断开，凭据失�
 ```
 
 - **机器离线时**默认不创建任务，并提示离线。加 `--wait-online` 才会排队，等它上线后自动开始；最多等 30 天，每台机器最多排 50 项。任务不会自动改派到别的机器。
+- 等待满 30 天仍未发出的任务会在下次更新队列时释放名额，列表从此时起保留任务内容和失败原因 30 天。已发出但没收到回执的任务按原编号核对，过期仍查不到结果时请到原会话核对。
 - **断线时**正在执行的任务显示「机器离线，状态未知」，不算失败，也不重新执行。那台机器上的任务照常继续，重新连上后主服务按它的记录更新状态。
 - **工作区**默认直接使用所选目录。写了 `--workspace worktree` 就一定在独立工作目录里执行：目录不是 Git 仓库、仓库还没有提交，或所选子目录还没有提交时，任务不执行并说明原因，不会改用原目录。结果里的 `workspaceMode` 是实际用的方式。
 - **派活编号**保证同一项任务最多执行一次。命令提示没有收到完整回应时，用提示里的 `--key` 重试，不会重复执行。完整的派活记录在任务结束后保留 30 天，之后只留编号、内容摘要和去向；再用旧编号提交，返回的仍是原来那项任务的结果。同一编号换了内容会被拒绝。
@@ -215,6 +218,7 @@ dutydeck deploy prune --releases /path/to/releases
 - **单 Bot 独立进程**：`dutydeck start --foreground --database /path/to/bot.db --bot-app-id cli_xxx`。
 - **拆分机器人数据**：`scripts/split-bot-runtimes.mts` 会把空闲终端状态、排队受阻和结果未知提醒、计划逾期提醒随所属会话迁入对应机器人的库；会话名称按完整会话 ID 分配。以前任务的结论只进所属机器人的库，拆分后照常能查到。模型设置引用本地密钥文件时，预检会列出配置键并阻止拆分。未知或无法确认归属的记录仍会阻止拆分。在已运行 `pnpm build:packages` 的检出目录中，用 `node scripts/split-bot-runtimes.mts --help` 查看参数。
 - **systemd 服务与数据库解析**：对直接以 `node cli.js` 启动的 unit，管理命令（`restart`、`status`、`deploy` 等）按 ExecStart 显式参数 > unit 环境变量 > `WorkingDirectory/.env` 解析目标数据库和监听地址；相对工作目录以 `WorkingDirectory` 为基准。unit 环境变量包括 `Environment=` 和 `EnvironmentFile=`，后者按 systemd 的引号与注释规则解析，并按顺序覆盖前者。缺少 `.env` 可继续，不可读或关键配置无效时拒绝操作；`EnvironmentFile=` 只有带 `-` 前缀且文件不存在时跳过，其他读不到的文件、相对路径或通配路径，以及无法解析的 `Environment=` 项，都会拒绝操作；数据库未配置时回落到 `<cwd>/.dutydeck/dutydeck.db`。部署备份和 schema 回滚检查使用同一实际数据库。`start --foreground` 仍读取守护状态，`deploy --runtime` 显式元数据继续优先。
+- 同时指定 `--runtime` 和 `--unit` 时，运行记录里的服务名、实际工作目录或未被 `--port` 覆盖的端口与目标服务冲突，部署会在排空前停止。通过软链接清理发布目录时，也会保留实际目录下各服务仍引用的版本。
 
 ### systemd socket 激活（重启不拒绝连接）<a id="socket-activation"></a>
 
@@ -265,6 +269,8 @@ VACUUM 会重写整个库文件，期间独占数据库，必须先停服。在�
 6. `dutydeck start` 启动，`dutydeck doctor` 里的空闲页提示消失。出问题时停服，用第 3 步的备份按「离线备份与隔离恢复」恢复到新目录核对。
 
 ### 离线备份与隔离恢复
+
+`--database` 放在 `backup` 前或 `backup create` 后都使用指定路径，备份不会迁移旧版状态目录。
 
 ```bash
 dutydeck backup create --database /path/to/runtime/dutydeck.db --data-dir /path/to/runtime --output /path/to/backups/snapshot-1
@@ -649,6 +655,8 @@ dutydeck credential-grant revoke <id>   # 撤销 list 或 delegations 里的一�
 飞书卡片对账把已结算的结果未知卡算作处理完。还有卡没处理完时，排队或执行中的任务照常每 5 秒对账一次；只剩等人处理或等重发的，间隔逐轮翻倍、最长 1 分钟，且只重查这些卡；有新消息或任务状态变化时立即回到 5 秒并重查全部。
 
 ## 9. 给外部程序用的命令
+
+人工按“结果未知”结案后，历史仍保留未知结果，待办不再要求核对。任务列表允许继续发送，并按新一轮的状态显示进度。
 
 `dutydeck session import` 列出并导入你在本机终端里开的 Claude Code、Codex 会话，加 `--json` 输出 JSON，失败时 stderr 给出 `code` 和 `message`。同样以本机安装者身份访问当前实例，用法见[导入本机终端会话](agents.md#import-terminal-sessions)。
 

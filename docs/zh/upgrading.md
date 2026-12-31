@@ -2,6 +2,7 @@
 
 > [← 返回 README](../../README.md) · [全部文档](../../README.md#docs) · [English](../en/upgrading.md)
 
+- `dutydeck migrate plan` 的汇总按目录条目统计旧版角色和连接器。非空目录仍会阻止导入。
 - **本机程序可以只读查询团队记忆。** 升级后，在 Dutydeck 会话外可用 `dutydeck team-memory search` 查询机器人已开启的[团队记忆](lark.md#team-memory)。这条命令不需要新增设置或数据库迁移。切回旧版后无法使用这条命令。
 - **新增团队记忆，默认关闭（数据库 schema 59）。** 按机器人打开后，群成员说的话每天 0 点被整理成条目，并能在同一机器人的其他内部群里带出处引用，见[团队记忆](lark.md#team-memory)。不打开时不收集任何消息。原有的会话记忆不受影响。这次迁移只新增表，部署健康检查失败时可以自动切回 schema 58 的程序。在群名规则或单个群里设置过 `teamMemory` 之后要切回，先从群名规则里去掉这一项，否则旧程序读不出规则、机器人不监听；单独设过的群先运行 `dutydeck settings group set <群 ID> teamMemory=inherit`，否则旧程序会忽略这个群的外部群设置和规则选择。
 - **飞书卡片的提示和提问方式有变化。** 没有数据库迁移，也没有新增设置。

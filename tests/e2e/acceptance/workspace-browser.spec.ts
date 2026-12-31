@@ -200,6 +200,8 @@ test.describe('Managed workspace browser acceptance', () => {
     await page.getByRole('menuitem', { name: '归档任务', exact: true }).click();
     const confirmArchiveDialog = page.getByRole('alertdialog', { name: '归档此任务？' });
     await expect(confirmArchiveDialog).toBeVisible();
+    await expect(confirmArchiveDialog).toContainText(PROMPT_ALPHA);
+    await expect(confirmArchiveDialog).not.toContainText(PROMPT_BETA);
     await confirmArchiveDialog.getByRole('button', { name: '确认归档', exact: true }).click();
     await expect(confirmArchiveDialog).toBeHidden();
 

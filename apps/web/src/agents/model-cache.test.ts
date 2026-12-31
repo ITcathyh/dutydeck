@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readCachedAgentModels, writeCachedAgentModels } from './model-cache';
+import { setInstance } from '../lib/instance';
+import { agentModelsQueryKey, readCachedAgentModels, writeCachedAgentModels } from './model-cache';
 
 const memoryStorage = () => {
   const values = new Map<string, string>();
@@ -25,11 +26,24 @@ describe('agent model cache', () => {
     expect(readCachedAgentModels('claude', 'sonnet', storage, 2_000)).toBeUndefined();
   });
 
+  it('isolates stored and in-memory model choices across instances', () => {
+    const storage = memoryStorage();
+    const localKey = agentModelsQueryKey('claude', 'opus');
+    writeCachedAgentModels('claude', 'opus', result, storage);
+    try {
+      setInstance('remote');
+      expect(readCachedAgentModels('claude', 'opus', storage)).toBeUndefined();
+      expect(agentModelsQueryKey('claude', 'opus')).not.toEqual(localKey);
+      writeCachedAgentModels('claude', 'opus', { ...result, models: [] }, storage);
+    } finally { setInstance(undefined); }
+    expect(readCachedAgentModels('claude', 'opus', storage)).toEqual(result);
+  });
+
   it('ignores expired and malformed cache entries', () => {
     const storage = memoryStorage();
     writeCachedAgentModels('claude', 'opus', result, storage, 1_000);
     expect(readCachedAgentModels('claude', 'opus', storage, 8 * 24 * 60 * 60_000)).toBeUndefined();
-    storage.setItem('dutydeck.agent_models.v1:claude:opus', '{bad json');
+    storage.setItem(storage.setItem.mock.calls[0]![0], '{bad json');
     expect(readCachedAgentModels('claude', 'opus', storage, 2_000)).toBeUndefined();
   });
 

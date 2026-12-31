@@ -1,3 +1,4 @@
+import { larkTaskAgentGuid } from '../inbox/task-agent.js';
 import type { CoordinatorState } from './state.js';
 import { readLarkRuntimeTask, type LarkQueries } from '../listener/runtime.js';
 import { larkCommandCapabilities } from '../commands/commands.js';
@@ -313,7 +314,7 @@ export class LarkQueuedTurns {
     // 两条都得是人发的普通文字：命令、附件和机器人消息各自成一轮。
     // 只认纯文本且不是引用：引用、富文本和合并转发带的材料不在 prompt 原文里，并过去就丢了。
     const plain = async (item: LarkTask) => {
-      if (isBotSenderType(item.event.senderType) || item.event.messageType !== 'text' || item.event.parentId) return false;
+      if (larkTaskAgentGuid(item.event.messageId) || isBotSenderType(item.event.senderType) || item.event.messageType !== 'text' || item.event.parentId) return false;
       const parsed = await parsePrompt(item.event, this.state.botOpenId).catch(() => undefined);
       return Boolean(parsed && !parsed.resources.length && parsed.prompt.trim() && !parseSlashCommand(parsed.prompt));
     };

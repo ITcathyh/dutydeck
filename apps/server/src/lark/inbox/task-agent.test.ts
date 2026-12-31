@@ -211,6 +211,29 @@ describe('claimLarkTaskDispatches', () => {
     expect(dispatched).toHaveLength(1);
   });
 
+  it('扫完 20 页后下轮从断点继续，到末尾后回首页', async () => {
+    const api = client([...Array.from({ length: 20 }, (_, i) => taskPage([], true, 'p' + (i + 2))),
+      taskPage([assigned('guid_last')]), taskPage([])]);
+    const poll = { appId: 'cli_a', client: api, store: ledger(), botConfig: allowlisted, env: enabledEnv };
+    await claimLarkTaskDispatches(poll);
+    const result = await claimLarkTaskDispatches(poll);
+    expect(api.calls[20]!.path).toContain('page_token=p21');
+    expect(result.status === 'ready' && result.dispatches.map(item => item.taskGuid)).toEqual(['guid_last']);
+    await claimLarkTaskDispatches(poll);
+    expect(api.calls[21]!.path).not.toContain('page_token');
+  });
+
+  it('续扫令牌失效时下一轮回到首页', async () => {
+    const api = client(Array.from({ length: 20 }, (_, i) => taskPage([], true, 'p' + (i + 2))));
+    const poll = { appId: 'cli_a', client: api, store: ledger(), botConfig: allowlisted, env: enabledEnv };
+    await claimLarkTaskDispatches(poll);
+    api.callOpenApi.mockRejectedValueOnce(new Error('expired'));
+    await expect(claimLarkTaskDispatches(poll)).rejects.toThrow('expired');
+    await claimLarkTaskDispatches(poll);
+    expect(api.callOpenApi.mock.calls.at(-2)?.[0]).toContain('page_token=p21');
+    expect(api.callOpenApi.mock.calls.at(-1)?.[0]).not.toContain('page_token');
+  });
+
   it('按 page_token 翻页读完全部任务', async () => {
     const api = client([taskPage([assigned('guid_1')], true, 'p2'), taskPage([assigned('guid_2', '写个周报')])]);
     const result = await claimLarkTaskDispatches({ appId: 'cli_a', client: api, store: ledger(), botConfig: allowlisted, env: enabledEnv });

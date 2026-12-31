@@ -330,6 +330,18 @@ describe('waiting for a session or task to end', () => {
 });
 
 describe('waiting for CI, pull requests and Lark tasks', () => {
+  it('checks every build before reporting CI success, including failures past 100', async () => {
+    const runs = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, conclusion: i === 100 ? 'failure' : 'success' }));
+    const f = await waitFixture({ status: async ({ sha }) => ciStatus(sha, runs) });
+    await f.git();
+    await f.arm({ kind: 'ci', result: 'success' });
+    await f.advance(2);
+    expect(f.dispatched).toHaveLength(0);
+    runs[100]!.conclusion = 'success';
+    await f.advance(2);
+    expect(f.dispatched).toHaveLength(1);
+  });
+
   it('fires on the matching CI result of the commit it was set on', async () => {
     let head = '';
     let runs: Parameters<typeof ciStatus>[1] = [{ id: 1, status: 'running' }];

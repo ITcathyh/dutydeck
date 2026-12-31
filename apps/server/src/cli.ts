@@ -64,8 +64,6 @@ let openCliInvocation = false;
 
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { name: string; version: string };
 
-prepareCliEnvironment();
-
 async function serve(options: CliOptions, onReady?: () => void) {
   // 异常退出记录只写到本次 serve 的数据库目录（与 startLocalServer 同一取法），不走 daemon 目录的 last-daemon-dir 回退。
   let databaseUrl: string | undefined;
@@ -336,6 +334,7 @@ function renderDeployPruneResult(result: DeployPruneResult, json: boolean): void
 async function main() {
   const acpkArgs = acpkPassThroughArgs(process.argv);
   if (acpkArgs) {
+    prepareCliEnvironment();
     process.exitCode = await runAcpk(acpkArgs);
     return;
   }  // 开机项里要写的是「真实的 CLI 入口」。用 import.meta.url 解析到当前正在执行的
@@ -618,6 +617,7 @@ async function main() {
     const option = program.options.find(option => option.short === flag.split('=')[0] || option.long === flag.split('=')[0]);
     if (option?.required && !flag.includes('=')) invocation.shift();
   }
+  prepareCliEnvironment(invocation[0] === 'backup');
   openCliInvocation = invocation[0] === 'task' || invocation[0] === 'lark' && invocation[1] === 'send' && process.argv.includes('--json');
   if (openCliInvocation) {
     for (const command of [program, ...program.commands, ...program.commands.flatMap(command => command.commands)]) {

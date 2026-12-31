@@ -5,7 +5,7 @@ import { api, ApiError, type Session, type SteeringResult, type Task } from '../
 import type { SendMode } from '../composer/Composer';
 import { busyStates } from './status';
 import { buildPrompt, getModelReadiness, splitPromptFileReferences } from '../composer/composer-utils';
-import { acknowledgeComposerDraft, readComposerDraft, updateComposerDraft, useComposerDraft } from '../composer/composer-draft';
+import { acknowledgeComposerDraft, readComposerDraft, updateComposerDraft, useComposerDraft, type ComposerDraft } from '../composer/composer-draft';
 import { effectiveSendMode, useBusySendDefault, writeBusySendDefault, type BusySendDefault } from '../composer/send-default';
 import type { EventWindow } from '../stream/event-history';
 import { classifyInboxFailure } from '../inbox/inbox-model';
@@ -38,7 +38,7 @@ const steeringToast = ({ outcome, error }: SteeringResult, task: Task) => {
       : { kind: 'info' as const, key: 'steering', title: '没有插话，这条指令在排队', description: `${steeringSkipped[outcome] ?? `插话失败${error ? `：${error}` : '。'}`}当前任务完成后会执行它。` };
 };
 
-export type SendFailure = { sessionId: string; message: string; retry: boolean };
+export type SendFailure = { sessionId: string; message: string; retry?: ComposerDraft };
 
 export function useSessionActions(activeSessionId: string | undefined, {
   active, steerable = false, tasks, selectSession, setActionError, setSendFailure
@@ -52,7 +52,8 @@ export function useSessionActions(activeSessionId: string | undefined, {
   setSendFailure: React.Dispatch<React.SetStateAction<SendFailure | undefined>>;
 }) {
   const qc = useQueryClient();
-  const [archiveConfirm, setArchiveConfirm] = useState(false);
+  const [archiveConfirm, setArchiveConfirm] = useState<{ id: string; name: string }>();
+  useEffect(() => { setArchiveConfirm(undefined); }, [activeSessionId]);
   const [bulkArchiveIds, setBulkArchiveIds] = useState<string[]>([]);
   const composerDraft = useComposerDraft(activeSessionId);
   const composerInput = useRef<HTMLTextAreaElement>(null);
@@ -102,10 +103,10 @@ export function useSessionActions(activeSessionId: string | undefined, {
       if (variables.plan) { setActionError(error.message); return; }
       setSendFailure({
         sessionId: variables.sessionId,
-        retry: variables.mode !== 'steer',
+        retry: variables.mode !== 'steer' ? variables.submittedDraft : undefined,
         message: variables.mode === 'steer'
           ? `插话结果未知：${error.message}。请先核对现有任务和执行记录；为避免重复执行，不会自动重发。`
-          : `发送结果未知：${error.message}。可重试同一草稿；若服务端已接受，将返回原任务，不会重复执行。`
+          : `发送结果未知：${error.message}。`
       });
     }
   });
@@ -164,7 +165,7 @@ export function useSessionActions(activeSessionId: string | undefined, {
   const replaceCachedSession = (result: Session) => {
     qc.setQueryData<Session[]>(queryKeys.sessions(), current => current?.map(session => session.id === result.id ? result : session));
   };
-  const archive = useMutation({ mutationFn: (sessionId: string) => api.archive(sessionId), onSuccess: result => { replaceCachedSession(result); setArchiveConfirm(false); selectSession(undefined); toastStore.push({ kind: 'success', key: 'archive', title: '任务已归档', description: '历史指令和执行记录仍可在「已归档」筛选中查看。' }); }, onError: error => setActionError(error.message) });
+  const archive = useMutation({ mutationFn: (sessionId: string) => api.archive(sessionId), onSuccess: result => { replaceCachedSession(result); if (useDockStore.getState().activeSessionId === result.id) { setArchiveConfirm(undefined); selectSession(undefined); } toastStore.push({ kind: 'success', key: 'archive', title: '任务已归档', description: '历史指令和执行记录仍可在「已归档」筛选中查看。' }); }, onError: error => setActionError(error.message) });
   const bulkArchive = useMutation({
     mutationFn: async (ids: string[]) => {
       const archived = new Map<string, Session>();
@@ -209,7 +210,8 @@ export function useSessionActions(activeSessionId: string | undefined, {
   const refreshModels = useMutation({ mutationFn: ({ agentId: targetAgentId, currentModel }: { agentId: string; currentModel?: string }) => loadAgentModels(targetAgentId, currentModel, true), onSuccess: (result, variables) => { setActionError(undefined); qc.setQueryData(agentModelsQueryKey(variables.agentId, variables.currentModel), result); }, onError: error => setActionError(error.message) });
   const switchModel = useMutation({ mutationFn: ({ sessionId, nextModel }: { sessionId: string; nextModel: string }) => api.setSessionModel(sessionId, nextModel), onSuccess: result => { setActionError(undefined); replaceCachedSession(result); void activeModels.refetch(); }, onError: error => setActionError(error.message) });
   const switchReasoningEffort = useMutation({ mutationFn: ({ sessionId, nextReasoningEffort }: { sessionId: string; nextReasoningEffort: string }) => api.setSessionReasoningEffort(sessionId, nextReasoningEffort), onSuccess: result => { setActionError(undefined); replaceCachedSession(result); }, onError: error => setActionError(error.message) });
-  const modelReadiness = getModelReadiness({ loaded: activeModels.data !== undefined, loading: activeModels.data === undefined && (activeModels.isPending || activeModels.isFetching || refreshModels.isPending), switching: switchModel.isPending, failed: activeModels.data === undefined && activeModels.isError });
+  const modelsLoaded = activeModels.data !== undefined;
+  const modelReadiness = getModelReadiness({ loaded: modelsLoaded, loading: !modelsLoaded && (activeModels.isPending || activeModels.isFetching || refreshModels.isPending), switching: switchModel.isPending, failed: !modelsLoaded && activeModels.isError });
   const submit = () => {
     if (modelReadiness.kind !== 'ready') { setActionError(modelReadiness.reason); return; }
     if (planFirst && active?.source === 'lark') { setActionError('飞书会话请在飞书发送 /plan；如需直接执行，请先改为普通消息。'); return; }

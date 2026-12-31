@@ -539,8 +539,8 @@ export class FollowupPatrols {
       for (const entry of card.entries) {
         const previous = tracks.get(entry.key), same = previous?.version === entry.version;
         // 刚发出去对方就点了「别再提醒」时，不能被这里覆盖。
-        if (same && previous?.muted) continue;
-        await this.store.setTrack(card.scope, card.target, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), ...(entry.version ? { version: entry.version } : {}), status: entry.kind === 'reopen' ? 'closed' : 'open', remindedAt, unanswered: (same ? previous!.unanswered : 0) + 1 });
+        if (previous?.reminderCardId === card.id || same && previous?.muted) continue;
+        await this.store.setTrack(card.scope, card.target, { key: entry.key, ...(entry.url ? { url: entry.url } : {}), ...(entry.version ? { version: entry.version } : {}), status: entry.kind === 'reopen' ? 'closed' : 'open', remindedAt, reminderCardId: card.id, unanswered: (same ? previous!.unanswered : 0) + 1 });
       }
       card = await this.store.changeCard(appId, id, current => ({ ...current, tracked: true }));
     }

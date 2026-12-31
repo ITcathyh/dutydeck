@@ -41,6 +41,7 @@ export class NativeTurn {
     this.error = undefined; this.cancelled = this.terminal = false;
   }
   observe(entry: any, baseline = false): boolean {
+    if (this.terminal) return false;
     const p = entry?.payload;
     const id = typeof p?.turn_id === 'string' && p.turn_id ? p.turn_id : undefined;
     if (entry?.type === 'event_msg' && (p?.type === 'task_started' || p?.type === 'turn_started')) {
@@ -64,7 +65,6 @@ export class NativeTurn {
     if (entry?.type === 'event_msg' && (p?.type === 'task_complete' || p?.type === 'turn_aborted')) {
       // A terminal without a native turn id cannot introduce its own ancestry.
       if (!id || id !== this.turn) return false;
-      if (this.terminal) return true;
       this.terminal = true;
       if (p.type === 'turn_aborted') this.cancelled = true;
       else {

@@ -136,6 +136,8 @@ describe('session automation schedules', () => {
     read.mockResolvedValue({ schedules: [{ ...schedule, revision: 4 }], subscriptions: [], occurrences: [] });
     await user.click(screen.getByRole('button', { name: '删除计划' }));
     await screen.findByText('删除失败');
+    await screen.findByText(/计划已更新/);
+    expect(screen.getByRole('alertdialog').textContent).toContain('计划已更新');
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     read.mockResolvedValue({ schedules: [], subscriptions: [], occurrences: [occurrence] });
     await user.click(screen.getByRole('button', { name: '删除计划' }));
@@ -172,7 +174,7 @@ describe('session automation schedules', () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith('s1', expect.objectContaining({ timezone: 'Asia/Shanghai', trigger: { kind: 'at', localDateTime: '2026-10-01T11:20' } })));
   });
 
-  it.each([schedule, { ...schedule, trigger: { kind: 'interval' as const, everySeconds: 5400, anchorAt: '2026-09-01T04:15:00Z' } }])('preserves old trigger and DST semantics during a name edit ($trigger.kind)', async old => {
+  it.each([schedule, { ...schedule, deadlineAt: '2099-12-01T12:00:45.123Z' }, { ...schedule, trigger: { kind: 'interval' as const, everySeconds: 5400, anchorAt: '2026-09-01T04:15:00Z' } }])('preserves old trigger and DST semantics during a name edit ($trigger.kind)', async old => {
     mount([old]);
     const update = vi.spyOn(api, 'updateSchedule').mockResolvedValue({ schedule: old });
     const user = userEvent.setup();

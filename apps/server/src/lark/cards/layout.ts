@@ -919,7 +919,10 @@ function buildDefaultLarkCard(input: LarkCardInput, requestFields?: Record<strin
     ?? (sourceMainElements.find(element => element.tag === 'markdown' && !metaIds.has(String(element.element_id ?? ''))) as Record<string, unknown> | undefined)?.content
     ?? content ?? '内容过长');
   // 步骤总数和最后失败的步骤都很小，兜底时照样带上：失败卡不能因为记录被收起就改口说「没有失败的步骤」。
-  const controls = sourceMainElements.filter(hasCardControl);
+  // The fallback omits the full prompt and may also omit the delivery link.
+  const controls = sourceMainElements.filter(element => hasCardControl(element)
+    && element.element_id !== 'schedule_transfer_approve'
+    && !(element.element_id === 'schedule_request_toggle' && element.type === 'primary'));
   const fallbackCard = assemble([
     ...controls,
     ...sourceMainElements.filter(element => ['task_report', 'credential_use', 'conclusion_refs'].includes(String(element.element_id))),

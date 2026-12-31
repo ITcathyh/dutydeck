@@ -113,6 +113,19 @@ describe('飞书任务智能体通道接线', () => {
     expect(h.log.warn.mock.calls.some(([, message]) => String(message).includes('发起人白名单'))).toBe(true);
   });
 
+  it('同一人分派的不同任务排队时仍各自执行', async () => {
+    let finish!: () => void;
+    const h = await harness({ tasks: ['a', 'b', 'c'].map(id => assignedTask('guid_' + id, '任务' + id)),
+      holdTurn: new Promise<void>(resolve => { finish = resolve; }) });
+    h.enable();
+    const states = async () => (await h.runtime.getTasks((await h.runtime.listSessions())[0]!.id)).map(t => t.status);
+    try {
+      expect(await h.coordinator.pollLarkTaskDispatches(h.config)).toBe(3);
+      await vi.waitFor(async () => expect((await states()).filter(s => s === 'queued')).toHaveLength(2));
+    } finally { finish(); }
+    await vi.waitFor(async () => expect(await states()).toEqual(['completed', 'completed', 'completed']));
+  });
+
   it('启用后把分配给机器人的任务派成一轮真任务，并把进度写回任务记录', async () => {
     const h = await harness({ tasks: [assignedTask('guid_1')] });
     h.enable();

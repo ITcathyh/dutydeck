@@ -411,6 +411,15 @@ describe('并发加急预占', () => {
     expect(urgentApp).toHaveBeenCalledTimes(2);
   });
 
+  it('does not charge the chat for invalid recipients on either path', async () => {
+    const urgentApp = vi.fn().mockResolvedValue({ invalidUserIdList: ['ou_target_person'] });
+    const manager = new LarkUrgentManager({ service: { urgentApp }, thresholdMs: 1000, maxPerHourPerChat: 1 });
+    expect((await manager.checkAndUrge([pending()], now)).failed).toHaveLength(1);
+    expect(await manager.urgeNotice(notice(), 'unknown_task_notice', now)).toBe('failed');
+    urgentApp.mockResolvedValue({ invalidUserIdList: [] });
+    expect(await manager.urgeNotice({ ...notice(), targetUserId: 'ou_valid' }, 'unknown_task_notice', now)).toBe('urged');
+  });
+
   it.each(['interaction', 'notice'] as const)('%s 先出站时，两种 API 共享同群在途和成功名额', async firstApi => {
     const { manager, urgentApp, resolve } = setup();
     const first = firstApi === 'interaction'

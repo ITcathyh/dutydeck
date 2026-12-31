@@ -315,7 +315,9 @@ export class LarkWorkflowRoutes {
       // 行内操作只认本进程内存里的活任务：重启后 tasks Map 为空，渲染不出按钮
       // （actionTaskId 缺省），避免发出主控无法定位的死按钮；slash 命令仍是兜底入口。
       const liveTask = this.state.tasks.get(mapping.externalId);
-      const recovery = ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status)
+      const resolvedUnknown = task.status === 'reconcile_required'
+        && (await this.state.runtime.getInboxTasks?.(session.id))?.some(item => item.id === task.id && item.resolvedUnknown);
+      const recovery = !resolvedUnknown && ['queued', 'reconcile_required', 'legacy_unresolved'].includes(task.status)
         ? await describeLarkTaskRecovery(this.state.runtime, mapping.sessionId, task.id, task.status) : undefined;
       const quotaResume = task.status === 'failed' ? await this.parts.reconcile.quotaResume.describe(session.id, task.id) : undefined;
       const matter = this.state.runtime.getMatter?.(session.id);
@@ -323,7 +325,7 @@ export class LarkWorkflowRoutes {
       sessions.set(session.id, { session, url });
       entries.push({ ...(taskReport?.taskId === task.id ? { taskReport } : {}),
         ...(matter ? { matter: { id: matter.id, sessionId: session.id, ...(!privateGroupSummary ? { title: matter.title, ...(session.name ? { sessionName: session.name } : {}) } : {}), superseded: matter.supersededSessionIds?.includes(session.id) } } : {}),
-        taskId: task.id, title, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: questionStatus ?? (pending && task.status === 'running'
+        taskId: task.id, title, workspace: session.cwd, agent: agentNames.get(session.agentId) ?? session.agentId, status: resolvedUnknown ? 'unknown' : questionStatus ?? (pending && task.status === 'running'
         ? pending.kind === 'ask' ? 'waiting_for_answer' : 'waiting_for_permission' : task.status),
         updatedAt: questionStatus ? question!.updatedAt : task.updatedAt, url,
         ...(questionStatus === 'awaiting_answer' ? { detail: '请在原提问卡答复。' } : {}),

@@ -16,6 +16,12 @@ const baseProps = {
 };
 
 describe('ConfirmDialog 交互', () => {
+  it('确认说明允许没有空格的长任务名折行', () => {
+    const description = `「${'A'.repeat(64)}」归档后将变为只读且无法恢复。`;
+    render(<ConfirmDialog {...baseProps} open description={description}/>);
+    expect(screen.getByText(description).classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+  });
+
   it('点击确认按钮回调 onConfirm，且不误触 onCancel', async () => {
     const user = userEvent.setup({ delay: null });
     const onConfirm = vi.fn();

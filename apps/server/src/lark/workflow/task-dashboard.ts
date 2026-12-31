@@ -81,6 +81,7 @@ const statusLabels: Record<string, string> = {
   waiting_for_permission: '待审批',
   waiting_for_answer: '待回答',
   failed: '失败',
+  unknown: '结果未知',
   reconcile_required: '需要核对',
   legacy_unresolved: '需要核对',
   interrupted: '已中断',

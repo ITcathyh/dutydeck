@@ -102,14 +102,14 @@ export async function runPluginCli(action: PluginCliAction, args: string[], opti
         try {
           const plugin = await loadPluginDirectory(context.root);
           const strictIssues = options.strict ? await strictPluginIssues(plugin) : [];
-          const result = { source: context.source, digest: await treeDigest(context.root), plugin: summarize(plugin), strictIssues };
+          const result = { ok: strictIssues.length === 0, source: context.source, digest: await treeDigest(context.root), plugin: summarize(plugin), strictIssues };
           if (json) emit(result);
           else {
             ui.status(strictIssues.length ? 'warn' : 'ok', `插件 ${plugin.manifest.name} 检查完成`, plugin.manifest.version);
             ui.keyValues([['来源摘要', result.digest], ['能力', result.plugin.capabilities.join('、') || '无'], ['权限足迹', JSON.stringify(result.plugin.permissions)], ['Web 插槽', result.plugin.slots.map(slot => `${slot.slot}:${slot.id}`).join('、') || '无']]);
             for (const issue of strictIssues) ui.hint(`严格检查：${describeIssue(issue)}`);
           }
-          return { ok: strictIssues.length === 0 };
+          return { ok: result.ok };
         } catch (error) {
           if (error instanceof PluginValidationError) { if (json) ui.json({ ok: false, error: { code: 'PLUGIN_INVALID', message: error.message, issues: error.issues } }); else { ui.status('fail', '插件检查失败', error.root); for (const issue of error.issues) ui.hint(describeIssue(issue)); } return { ok: false }; }
           throw error;

@@ -301,7 +301,7 @@ export class PluginTriggerService {
       // 任务被外部取消、会话停止或恢复时结算都不发结算通知：按任务实时状态补结算，回写后参与过期清理并释放名额。
       if (run.taskId && (run.status === 'queued' || run.status === 'running')) {
         const live = this.options.taskStatus?.(run.taskId);
-        if (live === 'succeeded' || live === 'failed' || live === 'cancelled') {
+        if (live && live !== 'queued' && live !== 'running') {
           this.settled(run.taskId, live);
           return { ...this.runs.get(runId)! };
         }

@@ -364,6 +364,39 @@ describe('dutydeck agent 写入类', () => {
     expect(await h.coordinator.agentCommand({ ...turn, command: '/repair', action: 'repair', dryRun: true })).toMatchObject({ needsConfirmation: true, confirmCard: { body: expect.stringContaining(h.config.appId) } });
   });
 
+  it('treats a follow-shaped PR title as a proposal', async () => {
+    const prepare = vi.fn(async () => ({ id: 'proposal', providerName: 'GitHub', repository: 'group/repo', title: 'follow #34', branch: 'dutydeck/test', target: 'main', commits: [], files: [], excluded: [], bodySummary: '' }));
+    const follow = vi.fn();
+    const h = await harness({ automation: { ...automation(), pullRequests: { prepare, follow, attachCard: vi.fn(), availability: () => ({ available: true }) } } });
+    const turn = await h.current();
+    await h.coordinator.agentCommand({ ...turn, ...agentActionCommand('pr.open', { title: 'follow #34' }), action: 'pr.open' });
+    expect(follow).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledWith(turn.sessionId, { title: 'follow #34' }, turn.actorId);
+  });
+
+  it('shows the whole new session command or discloses its full length before confirmation', async () => {
+    const h = await harness();
+    const turn = await h.current();
+    for (const size of [410, 9000]) {
+      const command = '/new -- ' + '字'.repeat(size) + '末尾';
+      await h.coordinator.agentCommand({ ...turn, command, action: 'session.new' });
+      const card = h.repliesTo('om_1').filter(input => input.taskName === '待确认的操作').at(-1)!;
+      const body = findElement(buildLarkCard(card), 'confirm_body')!.content;
+      expect(body).toContain(size === 410 ? command : `共 ${command.length} 字，已截断`);
+    }
+  });
+
+  it('freezes only the exact member even with a shared name prefix', async () => {
+    const h = await harness();
+    const turn = await h.current(event('om_names', '给 @_user_3 开权限，保留 @_user_2', [
+      { key: '@_user_2', name: 'Bob', openId: 'ou_bob' }, { key: '@_user_3', name: 'Bobby', openId: 'ou_bobby' }
+    ]));
+    await h.coordinator.agentCommand({ ...turn, ...agentActionCommand('access.grant', { members: ['Bobby'] }), action: 'access.grant' });
+    const actions = await h.repos.collaboration.listActions({ appId: h.config.appId, chatId: 'oc_group' });
+    const payload = actions.find(action => (action.payload as any).payload?.command === '/grant @Bobby')!.payload as any;
+    expect(JSON.parse(payload.payload.mentions)).toEqual([{ key: '@_user_3', name: 'Bobby', openId: 'ou_bobby' }]);
+  });
+
   it('确认后与斜杠命令同一条路：点「确认」以点击人的身份执行，新一轮挂在确认卡下', async () => {
     const h = await harness();
     const turn = await h.current();

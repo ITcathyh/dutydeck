@@ -463,6 +463,42 @@ describe('ACP instance revocation', () => {
     expect(runtime.startTurn).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retire an agent during slow cleanup after confirmed manual cancellation', async () => {
+    const { adapter, runtime } = await setup(); fakeResources(runtime);
+    const entered = deferred(), tail = deferred(), result = deferred<{ status: 'cancelled' }>();
+    vi.spyOn(runtime, 'startTurn').mockReturnValue({
+      events: { async *[Symbol.asyncIterator]() { entered.resolve(); await tail.promise; } },
+      result: result.promise, cancel: async () => result.resolve({ status: 'cancelled' })
+    });
+    const retire = vi.spyOn(adapter as any, 'endAgentProcesses');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sending = adapter.send('wait').catch(error => error);
+    await entered.promise;
+    await adapter.interrupt();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(retire).not.toHaveBeenCalled();
+    tail.resolve();
+    expect(await sending).toBeUndefined();
+  });
+
+  it('retires a real agent that never acknowledges a manual interrupt', async () => {
+    const { adapter, cwd } = await setup({ env: { lifecycle_cancel_gate: '1' } });
+    await writeFile(join(cwd, 'release'), 'release');
+    await adapter.start();
+    adapter.agent.timeout = 600;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sending = adapter.send('wait').catch(error => error);
+    await expect.poll(async () => (await readFile(join(cwd, 'calls.jsonl'), 'utf8')).includes('session/prompt')).toBe(true);
+    const cancelling = adapter.interrupt().catch(error => error);
+    await expect.poll(() => existsSync(join(cwd, 'cancelling'))).toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    vi.useRealTimers();
+    expect(await sending).toMatchObject({ code: 'ACP_CANCEL_UNCONFIRMED' });
+    await cancelling;
+    await expect.poll(() => adapter.isIdle()).toBe(true);
+    expect((await readFile(join(cwd, 'calls.jsonl'), 'utf8')).match(/session\/prompt/g)).toHaveLength(1);
+  });
+
   it.each(['after the turn timed out', 'during the turn'] as const)('stops a session whose Agent never answers cancellation (%s) by ending its process', async phase => {
     const { adapter, cwd } = await setup({ env: { lifecycle_cancel_gate: '1' } });
     const calls = async () => (await readFile(join(cwd, 'calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));

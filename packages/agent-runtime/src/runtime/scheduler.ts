@@ -301,7 +301,8 @@ export class Scheduler {
   capacityWaiting(id: string) {
       const delayed = this.capacityTimers.get(id);
       const current = delayed && this.deps.repos.execution.getTaskExecution(delayed.taskId);
-      return current?.task.status === 'queued' && !!current.currentAttempt?.automaticRetry && Date.parse(current.currentAttempt.automaticRetry.dueAt) > Date.now();
+      return current?.task.status === 'queued' && (!!current.task.executionContext?.riskPolicy?.approvalRequestId
+        || (!!current.currentAttempt?.automaticRetry && Date.parse(current.currentAttempt.automaticRetry.dueAt) > Date.now()));
   }
 
   async removeCancelled(id: string, taskId: string) {

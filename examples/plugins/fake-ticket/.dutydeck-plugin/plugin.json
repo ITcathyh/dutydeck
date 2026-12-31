@@ -1,6 +1,7 @@
 {
   "name": "fake-ticket",
   "version": "1.0.0",
+  "permissions": { "secrets": ["ticket_token"] },
   "description": "Self-contained ticket query/action example",
   "providers": "index.mjs",
   "bindingConfig": {

@@ -962,7 +962,11 @@ async function systemdRestart(dir: string, state: DaemonState, unit: string, inf
     await drain.release?.();
     return { ok: false, action: 'restart', running: inspectDaemon(dir).status === 'verified', pid: state.pid, error: systemctlFailure('restart', unit, restarted) };
   }
-  return await waitForSystemdGeneration('restart', unit, dir, state, logOffset);
+  const next = await waitForSystemdGeneration('restart', unit, dir, state, logOffset);
+  if (!next.ok) return next;
+  const health = await waitForServiceHealth({ mainPid: async () => readDaemonStatus(dir)?.pid }, state.pid, next.address, deps);
+  if (!health.ok) return { ok: false, action: 'restart', running: true, pid: next.pid, error: health.error };
+  return next;
 }
 
 // ─── launchd 托管（macOS） ───────────────────────────────────────────────────
@@ -1094,7 +1098,7 @@ async function readinessPending(fetcher: typeof fetch, origin: string, requestTi
  * 重启后等到换上新的主进程，它的 /health 返回 ok，并且 /health/ready 确认启动时的外部入口（飞书长连接）已有结果。
  * 服务在 runtime 初始化完成后才开始监听；只看 /health 会在飞书还没连上时就认定重启完成，接着去停下一个实例。
  */
-export async function waitForServiceHealth(service: ServiceControl, previousPid: number | undefined, address: string | undefined, deps: DaemonCommandDeps, timeoutMs = HEALTH_TIMEOUT_MS): Promise<{ ok: true; pid: number } | { ok: false; error: string }> {
+export async function waitForServiceHealth(service: Pick<ServiceControl, 'mainPid'>, previousPid: number | undefined, address: string | undefined, deps: DaemonCommandDeps, timeoutMs = HEALTH_TIMEOUT_MS): Promise<{ ok: true; pid: number } | { ok: false; error: string }> {
   const url = healthCheckUrl(address, deps);
   if (!url) return { ok: false, error: `监听地址（${address ?? '未记录'}）不可用于本机健康检查。` };
   const fetcher = deps.fetch ?? fetch;

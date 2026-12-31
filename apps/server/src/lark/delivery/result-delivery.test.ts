@@ -242,7 +242,14 @@ describe('separate process and complete result messages', () => {
       return Response.json({ code: 0, data: { message_id: 'om_summary' } });
     });
     const service = new LarkCardService({ appId: 'cli_degrade', appSecret: 'test', defaultReceiveIdType: 'chat_id', defaultAgentName: 'test', baseUrl: 'https://open.feishu.cn' }, fetch as any);
-    const result = await sendLarkResult(service, { chatId: 'oc_group' }, input('一段平台拒收的结论'), log);
+    const repos = createRepositories(':memory:');
+    const retry = () => sendLarkResult(service, { chatId: 'oc_group' }, input('一段平台拒收的结论'), log, repos.config);
+    const result = await retry();
+    const sent = fetch.mock.calls.length;
+    try {
+      expect(await retry()).toEqual(result);
+      expect(fetch).toHaveBeenCalledTimes(sent);
+    } finally { repos.close(); }
     expect(result).toMatchObject({ messageId: 'om_summary', attachmentMessageId: 'om_file' });
     expect(cards).toHaveLength(2);
     expect(cards[1].uuid).not.toBe(cards[0].uuid);

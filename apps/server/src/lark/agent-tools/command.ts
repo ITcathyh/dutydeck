@@ -98,7 +98,12 @@ export function agentCommandPlan(command: string): { parsed: ParsedSlashCommand;
 }
 
 /** 确认卡正文：命令说明加原样命令，dry-run 预览和真发的卡用同一份。 */
-export const agentCommandConfirmSummary = (summary: string, command: string) => `${summary}\n\n\`${command.replace(/`/g, "'").slice(0, 300)}\``;
+export const agentCommandConfirmSummary = (summary: string, command: string) => {
+  const chars = Array.from(command);
+  const length = chars.length > 4000 ? `（共 ${chars.length} 字，已截断，确认后执行全文）` : '';
+  const shown = chars.slice(0, 4000).join('');
+  return `${summary}${length}\n\n` + (shown.includes('`') ? `\`\`\`\n${shown}\n\`\`\`` : `\`${shown}\``);
+};
 
 /** dutydeck command --help 列出的命令：和飞书里的 / 命令同一份注册表，去掉只能由用户自己做的。 */
 export const agentCommandHelp = () => larkCommandRegistry.filter(definition => !userOnly[definition.name])

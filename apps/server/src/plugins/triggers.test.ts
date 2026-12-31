@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pluginTriggerSchema, type PluginTrigger, type WorkItem } from '@dutydeck/shared';
 import { createRepositories } from '@dutydeck/storage';
+import { wirePlugins } from './service-wiring.js';
 import { PluginCommandRegistry } from './commands.js';
 import { isPluginTriggerRequest, registerPluginRoutes } from './routes.js';
 import { hmacTriggerSignaturePayload, PluginTriggerService, renderTriggerTemplate, TRIGGER_BODY_LIMIT, verifyTriggerAuth, type TriggerDispatch } from './triggers.js';
@@ -48,6 +49,34 @@ describe('trigger auth', () => {
 });
 
 describe('PluginTriggerService', () => {
+  it.each(['settled', 'reconcile_required'])('restores unknown run concurrency for %s attempts', async state => {
+    const repos = createRepositories(':memory:');
+    const binding = Buffer.from(JSON.stringify({ runId: 'run', sessionId: 's', plugin: 'ci', triggerId: 'build' })).toString('base64url');
+    repos.ciWebhook.bindTask('task', 'dutydeck-plugin-trigger:' + binding, Date.now());
+    const getTaskExecution = () => ({ task: { status: 'reconcile_required' }, currentAttempt: { state, outcome: 'unknown' } });
+    const wired = wirePlugins({ hooks: { has: () => false }, dispose: vi.fn() } as any, {
+      repositories: { ...repos, execution: { getTaskExecution } }, registerChatCommands: () => vi.fn()
+    } as any);
+    try {
+      expect(wired.triggers.inFlightCount('ci', 'build')).toBe(state === 'settled' ? 0 : 1);
+      expect(wired.triggers.getRun('ci', 'build', 'run')?.status).toBe(state === 'settled' ? 'unknown' : 'running');
+    } finally { await wired.dispose(); repos.close(); }
+  });
+  it('releases a live run as soon as its unknown outcome is settled', async () => {
+    let settled = false;
+    const triggers = new PluginTriggerService({
+      lookup: () => ({ ...tokenTrigger, scope: 'global' }), token: () => 'secret-token',
+      deliver: async () => ({ sessionId: 's1', taskId: 't1' }),
+      taskStatus: () => settled ? 'unknown' : 'running', isSettled: () => settled
+    });
+    const { body: accepted } = await triggers.receive(request(body({ build: { id: 1 } })));
+    const query = () => triggers.getRun('ci', 'build', String(accepted.runId));
+    expect(query()?.status).toBe('running');
+    expect(triggers.inFlightCount('ci', 'build')).toBe(1);
+    settled = true;
+    expect(query()?.status).toBe('unknown');
+    expect(triggers.inFlightCount('ci', 'build')).toBe(0);
+  });
   it('reports an externally cancelled task from its live status without a settled() notice, and frees its slot', async () => {
     const status = new Map<string, 'running' | 'cancelled'>();
     const triggers = new PluginTriggerService({

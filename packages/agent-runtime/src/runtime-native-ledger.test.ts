@@ -1,7 +1,7 @@
 import { defaultDriverProviders } from '../../../apps/server/src/driver-providers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../../../tests/support/wait-for-defaults.js';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { agentConfigSchema } from '@dutydeck/shared';
@@ -32,6 +32,38 @@ async function fixture(protocol: 'acp' | 'jsonl' | 'pipe') {
   return { directory, agent, open };
 }
 describe('real native drivers behind the Runtime ledger', () => {
+  it.each(['direct', 'resume', 'restart', 'idle'])('settles a submitted JSONL turn on stop after %s', async path => {
+    const h = await fixture('jsonl');
+    const { runtime, repos } = await h.open();
+    const { id } = await runtime.start({ agentId: h.agent.id });
+    await runtime.send(id, 'first');
+    if (path === 'resume') { await runtime.stop(id); await runtime.resume(id); }
+    if (path === 'restart') await runtime.restart(id);
+    if (path === 'idle') {
+      await runtime.cleanupIdleDrivers(Date.now() + 7 * 3600_000);
+      expect(runtime.getDriver(id)).toBeUndefined();
+    }
+    const task = await runtime.dispatch(id, 'hang-forever');
+    await vi.waitFor(async () => expect(await readFile(join(h.directory, 'sent.jsonl'), 'utf8')).toContain('hang-forever'));
+    await runtime.stop(id);
+    expect(runtime.getDriver(id)).toBeUndefined();
+    expect(repos.execution.getTaskExecution(task.id)).toMatchObject({
+      task: { status: 'reconcile_required' }, currentAttempt: { state: 'reconcile_required' },
+    });
+  });
+  it('restores stopped state when workspace validation fails before resume', async () => {
+    const h = await fixture('jsonl');
+    const { runtime } = await h.open();
+    const { id } = await runtime.start({ agentId: h.agent.id });
+    await runtime.stop(id);
+    await rename(h.directory, h.directory + '-moved');
+    try { await expect(runtime.resume(id)).rejects.toThrow(); }
+    finally { await rename(h.directory + '-moved', h.directory); }
+    expect((await runtime.getSession(id))?.state).toBe('stopped');
+    await expect(runtime.dispatch(id, 'blocked')).rejects.toThrow();
+    await runtime.resume(id);
+    expect((await runtime.send(id, 'ready')).status).toBe('completed');
+  });
   it('retires idle ACP for approval and reloads the original native session on the approved turn', async () => {
     const h = await fixture('acp');
     const { runtime, repos } = await h.open('example-approval');

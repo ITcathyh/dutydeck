@@ -238,6 +238,17 @@ describe('CI 失败后的修复规则', () => {
     expect(f.notices.at(-1)).toMatchObject({ title: 'CI 修复已停止', failed: true });
   });
 
+  it('ignores plugin task and work bindings during authorization and cleanup', async () => {
+    const f = await fixture();
+    const task = { id: 'plugin_task', sessionId: f.session.id, status: 'completed' } as TaskRecord;
+    f.tasks.set(task.id, task);
+    for (const id of [task.id, 'work:example']) f.ciWebhook.bindTask(id, 'dutydeck-plugin-trigger:example', f.now.value);
+    for (const phase of ['prepare', 'submit'] as const) await expect(f.service.authorizeTask(task, phase)).resolves.toBeUndefined();
+    f.now.value += 25 * 3600_000;
+    await f.service.tick();
+    expect(f.ciWebhook.listTaskBindings()).toHaveLength(2);
+  });
+
   it('任务开始执行前 HEAD 变化时 authorizeTask 拒绝执行并停止', async () => {
     const f = await fixture();
     const sha = await f.repo.head();

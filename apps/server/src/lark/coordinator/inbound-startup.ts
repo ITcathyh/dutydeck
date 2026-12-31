@@ -256,7 +256,7 @@ export class LarkInboundStartup {
       if (record.state === 'unrouted') await this.calls.routeCaptured(record, config);
       // The review seed is a bot-created topic with no @ mention. The durable
       // confirmation wakes it again, while dispatch still rechecks consent.
-      else await this.calls.handle(record.event, config, true, Boolean(record.lineage?.review));
+      else await this.calls.handle(record.event, config, true, Boolean(record.lineage?.review) || record.event.authorization?.via === 'participation_confirmed');
       this.inboundRecoveryRetries.delete(messageId);
       return;
     } catch (error) {

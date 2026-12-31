@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCliAdapter } from '@dutydeck/cli-adapters';
 import { claudeProjectDir } from '@dutydeck/cli-adapters/paths';
+import * as pty from '@dutydeck/pty-driver';
 import { createDutydeckPersistentBackend, createPtyCliProvider, PtyCliDriver } from '@dutydeck/pty-driver';
 import { DutydeckRuntime } from '@dutydeck/runtime';
 import { agentConfigSchema, isImportedSessionId } from '@dutydeck/shared';
@@ -249,6 +250,97 @@ describe('导入', () => {
     const history = await native.history(session.id);
     expect(history.messages.map(message => message.text)).toEqual(['把登录页改成两栏', '原终端里的回答', '没有编号的话', '接着做']);
     expect(history.mixed).toBe(true);
+  });
+
+  it('discovers the newest underscored generation even with a recently touched old rollout', async () => {
+    const { native } = await open();
+    const path = writeCodex(CODEX_ID, { text: 'new generation' });
+    renameSync(path, path.replace('03-04-05', '03-04-06').replace('.jsonl', `_${uuid(6)}.jsonl`));
+    expect((await native.list()).sessions[0]?.nativeSessionId).toBe(CODEX_ID);
+    writeCodex(CODEX_ID, { mtime: Date.now() + 1000 });
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    expect((await native.history(session.id)).messages[0]?.text).toBe('new generation');
+  });
+
+  it('keeps the first discovered rollout when the bounded generation lookup misses', async () => {
+    const { native } = await open();
+    const path = writeCodex();
+    writeFileSync(path.replace('03-04-05', '03-04-06'), readFileSync(path));
+    vi.spyOn(pty, 'findRolloutBySessionId').mockReturnValue(undefined);
+    expect((await native.list()).sessions.map(item => item.nativeSessionId)).toEqual([CODEX_ID]);
+  });
+
+  it('filters Claude notices and session markers but keeps HTML with dashed attributes', async () => {
+    const { native } = await open();
+    const html = '<div data-type="example">hello</div>';
+    const path = writeClaude(CLAUDE_ID, { text: html });
+    appendFileSync(path, jsonl(['<task-notification>done', '<dutydeck_session_id>ses_00000000-0000-4000-8000-00000000abcd</dutydeck_session_id>']
+      .map(content => ({ type: 'user', sessionId: CLAUDE_ID, message: { role: 'user', content } }))));
+    const { session } = await native.import({ nativeSessionId: CLAUDE_ID });
+    expect((await native.history(session.id)).messages.map(item => item.text)).toEqual([html, '原终端里的回答']);
+  });
+
+  it('imports a Codex user event without a title when its only input starts with a custom tag', async () => {
+    const { native } = await open();
+    writeCodex(CODEX_ID, { text: '<user-card>示例</user-card> 改成两列' });
+    const systemOnly = writeCodex(uuid(9));
+    writeFileSync(systemOnly, readFileSync(systemOnly, 'utf8').split('\n').slice(0, 3).join('\n') + '\n');
+    const { sessions } = await native.list();
+    expect(sessions.map(item => item.nativeSessionId)).toEqual([CODEX_ID]);
+    expect(sessions[0]?.title).toBeUndefined();
+    expect((await native.import({ nativeSessionId: CODEX_ID })).created).toBe(true);
+  });
+
+  it('filters Codex system tags from history', async () => {
+    const { native } = await open();
+    const path = writeCodex();
+    appendFileSync(path, jsonl(['<guardian_context_omission>', '<user_action>', '<skill>', '<instructions>', '<permissions instructions>']
+      .map(message => ({ type: 'event_msg', payload: { type: 'user_message', message } }))));
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    expect((await native.history(session.id)).messages).toHaveLength(2);
+  });
+
+  it('shows a long answer from two sources once', async () => {
+    const { native } = await open();
+    const path = writeCodex();
+    const text = '答'.repeat(4100);
+    appendFileSync(path, jsonl([
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text }] } },
+      { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: text } }
+    ]));
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    const history = await native.history(session.id);
+    expect(history.messages.slice(2).map(item => item.text)).toEqual([text.slice(0, 4000)]);
+    expect(history.complete).toBe(false);
+  });
+
+  it('keeps user HTML and identical answers and questions in distinct turns', async () => {
+    const { native } = await open();
+    const path = writeCodex(CODEX_ID, { text: '<div>example</div>' });
+    const messages = readFileSync(path, 'utf8').trim().split('\n').slice(-3);
+    appendFileSync(path, messages.join('\n').replaceAll('old-turn', 'new-turn') + '\n');
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    const turn = ['<div>example</div>', '原终端里的回答'];
+    expect((await native.history(session.id)).messages.map(item => item.text)).toEqual([...turn, ...turn]);
+  });
+
+  it('keeps the verified tail of a long single-session rollout', async () => {
+    const { native } = await open();
+    const path = writeCodex();
+    appendFileSync(path, jsonl([{ type: 'tool', output: 'x'.repeat(540000) },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'still here' } }]));
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    expect(await native.history(session.id)).toMatchObject({ messages: [{ text: 'still here' }], complete: false });
+  });
+
+  it('excludes messages before a verified boundary when the history window starts in a foreign session', async () => {
+    const { native } = await open();
+    const path = writeCodex();
+    appendFileSync(path, jsonl([{ type: 'session_meta', payload: { id: uuid(8) } }, { type: 'tool', output: 'x'.repeat(540000) },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'foreign' } },
+      { type: 'session_meta', payload: { id: CODEX_ID } }, { type: 'event_msg', payload: { type: 'user_message', message: 'own' } }]));
+    const { session } = await native.import({ nativeSessionId: CODEX_ID });
+    expect(await native.history(session.id)).toMatchObject({ messages: [{ text: 'own' }], complete: false, mixed: true });
   });
 
   it('Codex 记录中途换成别的会话后略过那一段；开头带着上级会话说明的分叉照常展示', async () => {

@@ -14,6 +14,7 @@ export interface FollowupTrack {
   /** 上次提醒时看到的版本和状态；变了说明有人处理过，从头开始算。 */
   version?: string; status?: string;
   remindedAt?: string;
+  reminderCardId?: string;
   /** 连续几次提醒没有回应。 */
   unanswered: number;
   muted?: boolean;

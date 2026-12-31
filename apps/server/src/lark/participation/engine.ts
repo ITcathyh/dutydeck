@@ -1,3 +1,4 @@
+import { readInboxRecord } from '../inbox/task-inbox.js';
 import { annotateDisposition, type Disposition } from '../inbox/disposition.js';
 import { isTopicMuted } from '../session/topic-mute.js';
 import { larkMessageAnchor } from '../inbox/message-anchor.js';
@@ -285,9 +286,11 @@ export class LarkGroupParticipation {
       if (decisions.some(item => item.evidenceIds.includes(latest.id) || (item.inputSnapshot as unknown as CollaborationSnapshot)?.observations?.some(observation => observation.id === latest.id))) continue;
       const config = await this.options.readConfig(appId, scope.chatId);
       if (!config?.listening) continue;
+      const record = this.options.inboxStore && await readInboxRecord(this.options.inboxStore, appId, latest.messageId);
+      if (record && (record.recalledAt || record.snippet !== undefined || record.event.chatId !== scope.chatId)) continue;
       const ref = (prefix: string) => latest.refs.find(item => item.startsWith(prefix))?.slice(prefix.length);
       const parentId = ref('dutydeck:parent:'), botOpenId = ref('dutydeck:self:');
-      this.enqueue(scope, { config, observation: latest, ...(botOpenId ? { botOpenId } : {}), event: { messageId: latest.messageId, chatId: scope.chatId, chatType: 'group', senderOpenId: latest.senderId, senderType: latest.senderKind === 'bot' ? 'app' : 'user', messageType: 'text', content: JSON.stringify({ text: latest.text }), threadId: latest.threadId, ...(parentId ? { parentId } : {}), createTime: latest.occurredAt, mentions: [] } });
+      this.enqueue(scope, { config, observation: latest, ...(botOpenId ? { botOpenId } : {}), event: record?.event ?? { messageId: latest.messageId, chatId: scope.chatId, chatType: 'group', senderOpenId: latest.senderId, senderType: latest.senderKind === 'bot' ? 'app' : 'user', messageType: 'text', content: JSON.stringify({ text: latest.text }), threadId: latest.threadId, ...(parentId ? { parentId } : {}), createTime: latest.occurredAt, mentions: [] } });
     }
   }
 

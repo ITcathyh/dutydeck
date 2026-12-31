@@ -13,6 +13,7 @@
  *      磁盘上不能留下半份配置。
  */
 import { mkdtempSync, readFileSync, renameSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { parseEnv } from 'node:util';
 import { dirname, join } from 'node:path';
 
 /** 向导管理的键。不在此列的键一律不碰。 */
@@ -50,16 +51,7 @@ export function parseEnvFile(content: string): Map<string, string> {
     const separator = line.indexOf('=');
     if (separator <= 0) continue;
     const key = line.slice(0, separator).trim();
-    let value = line.slice(separator + 1).trim();
-    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
-      // 双引号分支必须反转 quoteIfNeeded 的转义，否则含 " 或 \ 的值读回来会多出
-      // 反斜杠。这不只是显示问题：writeEnvFile 用「读回值 != 待写值」判断是否有改动，
-      // 值一旦读不回原样，每次重跑都会被判为「已变更」，幂等性直接失效。
-      value = value.slice(1, -1).replace(/\\(["\\])/g, '$1');
-    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
-      // 单引号我们从不写出，也就没有转义可反转，按字面处理。
-      value = value.slice(1, -1);
-    }
+    const value = parseEnv('VALUE=' + line.slice(separator + 1)).VALUE ?? '';
     entries.set(key, value);
   }
   return entries;
@@ -69,7 +61,12 @@ export function parseEnvFile(content: string): Map<string, string> {
 function quoteIfNeeded(value: string): string {
   if (value === '') return '';
   if (/^[A-Za-z0-9_./:@,+-]+$/.test(value)) return value;
-  return `"${value.replace(/(["\\])/g, '\\$1')}"`;
+  for (const quote of ['"', "'", '`']) {
+    if (value.includes(quote) || /[\r\n]/.test(value)) continue;
+    const quoted = quote + value + quote;
+    if (parseEnv('VALUE=' + quoted).VALUE === value) return quoted;
+  }
+  throw new Error('无法在 .env 中原样保存该值，请检查换行和引号。');
 }
 
 const MANAGED_BANNER = '# 由 dutydeck setup 写入';

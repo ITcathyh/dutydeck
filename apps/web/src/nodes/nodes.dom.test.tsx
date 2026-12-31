@@ -89,6 +89,71 @@ it('offers other machines when creating a task and sends the task to the chosen 
   expect(onCreated).not.toHaveBeenCalled();
 });
 
+it('does not offer cached remote machines when creating a schedule', async () => {
+  const client = new QueryClient();
+  const modal = (schedule: boolean) => <QueryClientProvider client={client}>{schedule
+    ? <NewSessionModal open mode="schedule" agents={agents} onSessionCreated={vi.fn()} onClose={vi.fn()}/>
+    : <NewSessionModal open agents={agents} onCreated={vi.fn()} onClose={vi.fn()}/>}</QueryClientProvider>;
+  const view = render(modal(false));
+  await screen.findByRole('button', { name: /主服务/ });
+  view.rerender(modal(true));
+  expect(screen.getByRole('dialog', { name: '创建定时任务' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /主服务/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: '创建并执行' })).toBeNull();
+});
+
+it('requires explicit confirmation for full trust even when the remote agent defaults to it', async () => {
+  nodes = [node({ info: { ...node().info!, allow: ['tasks', 'approvals'], agents: [{ ...node().info!.agents[0]!, permissionMode: 'full-trust' }] } })];
+  reply = method => method === 'POST' ? { body: dispatch({ state: 'delivering', sessionId: undefined }) } : undefined;
+  openModal();
+  fireEvent.change(screen.getByLabelText('任务目标'), { target: { value: '修复测试' } });
+  await chooseMachine(/笔记本/);
+  const submit = screen.getByRole('button', { name: '创建并执行' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.submit(submit.form!);
+  expect(calls.some(call => call.method === 'POST')).toBe(false);
+  const confirm = screen.getByRole('checkbox', { name: /确认允许 Agent 直接操作此工作目录/ }) as HTMLInputElement;
+  fireEvent.click(confirm);
+  expect(submit.disabled).toBe(false);
+  fireEvent.change(screen.getByPlaceholderText('/home/me/code'), { target: { value: '/home/me/code/other' } });
+  expect(confirm.checked).toBe(false);
+  expect(submit.disabled).toBe(true);
+  fireEvent.click(confirm);
+  fireEvent.click(submit);
+  await waitFor(() => expect(calls.find(call => call.method === 'POST')?.body.permissionMode).toBe('full-trust'));
+});
+
+it('retains the draft and dispatch id when the remote outcome is unknown', async () => {
+  reply = (method, url, body) => method === 'POST' && url.endsWith('/dispatches') ? { body: dispatch({ id: body.id, state: 'unknown', sessionId: undefined, error: '回执丢失' }) } : undefined;
+  const { onClose } = openModal();
+  fireEvent.change(screen.getByLabelText('任务目标'), { target: { value: '修复测试' } });
+  await chooseMachine(/笔记本/);
+  const submit = screen.getByRole('button', { name: '创建并执行' });
+  fireEvent.click(submit);
+  const notice = await screen.findByText(/派发结果未知/);
+  expect(within(notice).getByRole('link', { name: /设置与接入/ }).getAttribute('href')).toBe('/?panel=settings&section=nodes');
+  expect(notice.textContent).toContain('回执丢失');
+  expect((screen.getByLabelText('任务目标') as HTMLTextAreaElement).value).toBe('修复测试');
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(calls.filter(call => call.method === 'POST')).toHaveLength(2));
+  const [first, second] = calls.filter(call => call.method === 'POST');
+  expect(second!.body.id).toBe(first!.body.id);
+  const warning = await screen.findByText(/派发结果未知/);
+  expect(warning.textContent).not.toContain(first!.body.id);
+  expect(warning.textContent).toContain('按任务内容和时间核对');
+  fireEvent.click(within(warning).getByRole('button', { name: '确认没有执行，重新派发' }));
+  await waitFor(() => expect(calls.filter(call => call.method === 'POST')).toHaveLength(3));
+  const third = calls.filter(call => call.method === 'POST')[2]!;
+  expect(third.body.id).toBeTruthy();
+  expect(third.body.id).not.toBe(first!.body.id);
+  expect(third.body).toEqual({ ...first!.body, id: third.body.id });
+  await screen.findByText(/派发结果未知/);
+  fireEvent.click(submit);
+  await waitFor(() => expect(calls.filter(call => call.method === 'POST')).toHaveLength(4));
+  expect(calls.filter(call => call.method === 'POST')[3]!.body.id).toBe(third.body.id);
+});
+
 it('requires an explicit choice to wait for an offline machine, and never picks another', async () => {
   nodes = [node({ online: false })];
   reply = (method, url) => method === 'POST' && url.endsWith('/dispatches') ? { status: 202, body: dispatch({ state: 'queued', sessionId: undefined }) } : undefined;

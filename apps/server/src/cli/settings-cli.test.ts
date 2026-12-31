@@ -1135,6 +1135,13 @@ describe('settings commands', () => {
   });
 });
 
+it('rejects explicit empty bot IDs before clearing any shared settings', async () => {
+  const fetcher = vi.fn();
+  await expect(runSettingsCli('agent-set', { ...target, agentId: 'claude', appId: '', pairs: ['clearApiKey=true'] }, { fetcher, readToken }))
+    .rejects.toMatchObject({ code: 'SETTINGS_ARGUMENT_REQUIRED' });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
 it('passes a bot scope and a secret descriptor for Claude service settings without accepting an API key in argv', async () => {
   const settings = vi.fn();
   await createCliProgram('0.0.7', { settings }).parseAsync(['node', 'dutydeck', 'settings', 'agent', 'set', 'claude', 'baseUrl=https://gateway.example', '--app', 'cli_a', '--api-key-fd', '0']);

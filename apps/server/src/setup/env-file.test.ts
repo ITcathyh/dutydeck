@@ -1,3 +1,4 @@
+import { parseEnv } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -86,6 +87,8 @@ describe('mergeEnvContent', () => {
   });
 
   it.each([
+    ['带双引号的值', '', 'a "quoted" value', 'a "quoted" value'],
+    ['带反斜杠的值', '', 'C:\\new folder\\file', 'C:\\new folder\\file'],
     ['重复当前名', 'DUTYDECK_PORT=4310\nDUTYDECK_PORT=9999\n', '14310', '14310'],
     ['旧名在前', 'DOCKMUX_PORT=4310\nDUTYDECK_PORT=9999\n', '14310', '14310'],
     ['旧名在后', 'DUTYDECK_PORT=9999\nDOCKMUX_PORT=4310\n', '14310', '14310'],
@@ -139,8 +142,17 @@ describe('mergeEnvContent', () => {
   it('round-trips a double quote and a backslash through write and read', () => {
     for (const value of ['he said "hi"', 'back\\slash', 'both "q" and \\b']) {
       const merged = mergeEnvContent('', { LARK_APP_SECRET: value });
+      expect(parseEnv(merged).LARK_APP_SECRET).toBe(value);
       expect(parseEnvFile(merged).get('LARK_APP_SECRET'), `value ${JSON.stringify(value)}`).toBe(value);
     }
+  });
+
+  it('refuses values that cannot be saved on one line without modifying the file', async () => {
+    const path = join(await fixture(), '.env');
+    const original = 'DUTYDECK_PORT=4310\n';
+    await writeFile(path, original);
+    expect(() => writeEnvFile(path, { DUTYDECK_DEFAULT_CWD: 'a\nb' })).toThrow(/换行/);
+    expect(await readFile(path, 'utf8')).toBe(original);
   });
 
   it('keeps such a value idempotent across a rewrite', async () => {

@@ -57,7 +57,7 @@ export interface NodeGateOptions {
   /** 本机服务的回环地址与访问凭据；凭据只在本机这一跳使用，不发给主服务。 */
   localUrl(): string;
   localToken(): Promise<string | null>;
-  sessions: { getSession(id: string): Promise<Session | undefined>; listSessions(): Promise<Session[]> };
+  sessions: { getAcceptedTaskByKey(namespace: 'runtime', sessionId: string, key: string): { task: { id: string } } | undefined; getSession(id: string): Promise<Session | undefined>; listSessions(): Promise<Session[]> };
 }
 
 const notAllowed = () => new RuntimeError('NODE_NOT_ALLOWED', '这台机器没有向主服务开放这项内容。需要时请直接在那台机器上操作。', 403);
@@ -88,6 +88,7 @@ export class NodeGate {
         });
         return { id, workspaceMode };
       },
+      acceptedTaskId: (sessionId, key) => options.sessions.getAcceptedTaskByKey('runtime', sessionId, key)?.task.id,
       send: async (sessionId, prompt, idempotencyKey) => (await this.refusable(() => this.local<{ task: { id: string } }>('POST', `/api/sessions/${sessionId}/send`, { prompt, mode: 'queue', idempotencyKey }))).task.id,
       // 会话已被本机清理时只是查不到状态，不能让整次同步失败。
       taskStatus: async (sessionId, taskId) => (await this.local<Array<{ id: string; status: TaskStatus }>>('GET', `/api/sessions/${sessionId}/tasks`).catch(error => { if (error instanceof RuntimeError && !TRANSIENT_CODES.has(error.code)) return []; throw error; }))

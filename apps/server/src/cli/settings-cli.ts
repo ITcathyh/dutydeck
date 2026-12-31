@@ -220,7 +220,7 @@ const required = (value: string | undefined, name: string) => {
   return value.trim();
 };
 const path = encodeURIComponent;
-const agentSettingsPath = (input: SettingsCliInput) => input.appId
+const agentSettingsPath = (input: SettingsCliInput) => input.appId !== undefined
   ? `/api/lark/bots/${path(required(input.appId, 'App ID'))}/agents/${path(required(input.agentId, 'Agent ID'))}/model-settings`
   : `/api/agents/${path(required(input.agentId, 'Agent ID'))}/model-settings`;
 const botAdminsPath = (input: SettingsCliInput) => `/api/lark/bots/${path(required(input.appId, 'App ID'))}/admins`;
@@ -418,7 +418,7 @@ export async function runSettingsCli(action: SettingsAction, input: SettingsCliI
       const configNames = new Set(Object.keys(agentConfigFields));
       const configPairs = pairs.filter(pair => configNames.has(pair.slice(0, pair.indexOf('='))));
       const modelPairs = pairs.filter(pair => !configNames.has(pair.slice(0, pair.indexOf('='))));
-      if (input.appId && configPairs.length) throw new SettingsCliError('SETTINGS_KEYS_CONFLICT', 'codexProfile= is shared Agent configuration and cannot be combined with --app');
+      if (input.appId !== undefined && configPairs.length) throw new SettingsCliError('SETTINGS_KEYS_CONFLICT', 'codexProfile= is shared Agent configuration and cannot be combined with --app');
       const configValues = parsePairs(configPairs, agentConfigFields, 'dutydeck settings agent set --help');
       const values = parsePairs(modelPairs, agentFields, 'dutydeck settings agent set --help');
       if (!Object.keys(values).length && !Object.keys(configValues).length && input.apiKey === undefined) throw new SettingsCliError('SETTINGS_ARGUMENT_REQUIRED', 'Pass at least one key=value or --api-key-fd');

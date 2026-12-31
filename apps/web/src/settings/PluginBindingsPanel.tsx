@@ -8,6 +8,8 @@ import { CredentialPolicyFields } from './CredentialPolicyFields';
 import { ConfigurationSources } from './ConfigurationExplanationPanel';
 import { Banner, Button, Card, Field, Input, Select, Spinner } from '../ui/primitives';
 
+type BindingDraft = Omit<SavePluginBinding, 'skills'> & { skills: string[] | string };
+const parseList = (text: string) => text.split(',').map(item => item.trim()).filter(Boolean);
 const empty = (): SavePluginBinding => ({ plugin: '', botAppId: '', enabled: true, config: {}, secrets: {}, skills: [], expectedRevision: 0 });
 
 function PluginSlotPreview({ slot }: { slot: { id: string; slot: string; title: string; description?: string; elements: Array<Record<string, unknown>> } }) {
@@ -38,15 +40,28 @@ function PluginSlotPreview({ slot }: { slot: { id: string; slot: string; title: 
 export function PluginBindingsPanel() {
   const queryClient = useQueryClient();
   const query = useQuery(pluginBindingsQuery());
-  const [draft, setDraft] = useState<SavePluginBinding>(empty);
+  const [draft, setDraft] = useState<BindingDraft>(empty);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const [target, setTarget] = useState<'bot' | 'group' | 'workspace'>('bot');
   const selected = query.data?.packages.find(item => item.name === draft.plugin);
+  function submitBinding() {
+    const config = { ...draft.config };
+    for (const [key, field] of Object.entries(selected?.configSchema ?? {})) {
+      const value = config[key];
+      if (typeof value !== 'string' || field.type === 'string') continue;
+      if (!value) delete config[key];
+      else if (field.type === 'number' || field.type === 'integer') config[key] = Number(value);
+      else if (field.type === 'string_list') config[key] = parseList(value);
+      else if (field.type === 'boolean') config[key] = value === 'true';
+    }
+    const input = { ...draft, config, skills: typeof draft.skills === 'string' ? parseList(draft.skills) : draft.skills };
+    save.mutate({ submitted: draft, input });
+  }
   const save = useMutation({
-    mutationFn: (submitted: SavePluginBinding) => pluginBindingsApi.save(submitted),
-    onSuccess: async ({ binding }, submitted) => {
-      const sameTarget = (left: SavePluginBinding, right: SavePluginBinding) => left.plugin === right.plugin && left.botAppId === right.botAppId && left.chatId === right.chatId && left.workspaceRoot === right.workspaceRoot;
+    mutationFn: ({ input }: { submitted: BindingDraft; input: SavePluginBinding }) => pluginBindingsApi.save(input),
+    onSuccess: async ({ binding }, { submitted }) => {
+      const sameTarget = (left: BindingDraft, right: BindingDraft) => left.plugin === right.plugin && left.botAppId === right.botAppId && left.chatId === right.chatId && left.workspaceRoot === right.workspaceRoot;
       if (draftRef.current === submitted) edit(binding);
       else setDraft(current => sameTarget(current, submitted) ? { ...current, expectedRevision: binding.revision } : current);
       await queryClient.invalidateQueries({ queryKey: queryKeys.pluginBindings() });
@@ -68,7 +83,7 @@ export function PluginBindingsPanel() {
     {query.data?.packages.map(item => <Card key={item.name} className="p-3"><strong>{item.name}</strong> · {item.version ?? '未声明版本'} · {item.scope}<p className="text-caption">API {item.apiVersion}{item.legacyGlobal.length ? ` · 全局兼容能力：${item.legacyGlobal.join(', ')}` : ''}</p>{item.capabilities?.length ? <p className="text-caption">能力：{item.capabilities.join('、')}</p> : null}{item.permissions && <p className="text-caption">权限足迹：{[...item.permissions.effects, ...item.permissions.network.map(value => `network:${value}`), ...item.permissions.filesystem.map(value => `fs:${value}`)].join('、') || '无'}</p>}{item.slots?.length ? <><p className="text-caption">Web 插槽（受限预览）：{item.slots.map(slot => `${slot.slot}:${slot.id}`).join('、')}</p>{item.slots.map(slot => <PluginSlotPreview key={`${slot.slot}:${slot.id}`} slot={slot}/>)}</> : null}{item.service && <p className="text-caption">服务：{item.service.mode} · {item.service.status.status}</p>}</Card>)}
     {query.data?.diagnostics.map((item, index) => <Banner key={index} tone="danger">{item.plugin}: {item.message}</Banner>)}
     <div className="flex flex-wrap gap-2">{query.data?.bindings.map(binding => <Button key={binding.id} onClick={() => edit(binding)}>{binding.plugin} · {binding.chatId ?? binding.botAppId ?? binding.workspaceRoot} · r{binding.revision}{binding.enabled ? '' : '（停用）'}</Button>)}<Button onClick={() => { setDraft(empty()); setTarget('bot'); preview.reset(); }}>新建绑定</Button></div>
-    <form className="space-y-3" onSubmit={event => { event.preventDefault(); save.mutate(draft); }}>
+    <form className="space-y-3" onSubmit={event => { event.preventDefault(); submitBinding(); }}>
       <Field label="插件"><Select aria-label="插件" value={draft.plugin} onChange={event => { setDraft({ ...empty(), plugin: event.target.value }); setTarget('bot'); }}><option value="">选择插件</option>{draft.plugin && !selected && <option value={draft.plugin}>{draft.plugin}（加载失败或未安装）</option>}{query.data?.packages.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}</Select></Field>
       <Field label="绑定目标"><Select aria-label="绑定目标" value={target} onChange={event => { const next = event.target.value as typeof target; setTarget(next); setDraft({ ...draft, credentials: next === 'workspace' ? undefined : draft.credentials, botAppId: next === 'workspace' ? undefined : '', chatId: next === 'group' ? '' : undefined, workspaceRoot: next === 'workspace' ? '' : undefined, expectedRevision: 0 }); }}><option value="bot">Bot 默认</option><option value="group">指定群</option><option value="workspace">Web 项目目录</option></Select></Field>
       {target === 'workspace' ? <Field label="原项目绝对目录"><Input required aria-label="原项目绝对目录" value={draft.workspaceRoot ?? ''} onChange={event => setDraft({ ...draft, workspaceRoot: event.target.value, expectedRevision: 0 })}/></Field> : <Field label="Bot App ID"><Input required aria-label="Bot App ID" value={draft.botAppId ?? ''} onChange={event => setDraft({ ...draft, botAppId: event.target.value, expectedRevision: 0 })}/></Field>}
@@ -78,12 +93,11 @@ export function PluginBindingsPanel() {
         const secret = field.type === 'secret';
         const value = secret ? draft.secrets[key] ?? '' : draft.config[key] ?? field.default ?? '';
         const update = (text: string) => {
-          if (!text && field.type !== 'string') { const next = { ...(secret ? draft.secrets : draft.config) }; delete next[key]; setDraft({ ...draft, ...(secret ? { secrets: next as Record<string, string> } : { config: next }) }); return; }
-          let parsed: unknown = text;
-          if (field.type === 'boolean') parsed = text === 'true';
-          else if (field.type === 'number' || field.type === 'integer') parsed = Number(text);
-          else if (field.type === 'string_list') parsed = text.split(',').map(item => item.trim()).filter(Boolean);
-          setDraft({ ...draft, ...(secret ? { secrets: { ...draft.secrets, [key]: text } } : { config: { ...draft.config, [key]: parsed } }) });
+          if (!secret) { setDraft({ ...draft, config: { ...draft.config, [key]: text } }); return; }
+          const secrets = { ...draft.secrets };
+          if (text) secrets[key] = text;
+          else delete secrets[key];
+          setDraft({ ...draft, secrets });
         };
         const choices = field.enum ?? (field.type === 'boolean' ? [true, false] : undefined);
         return <Field key={key} label={`${key}${field.required ? ' *' : ''}${secret ? '（秘密引用）' : ''}`} hint={field.description}>
@@ -95,7 +109,7 @@ export function PluginBindingsPanel() {
         if (policy) next[id] = policy; else delete next[id];
         setDraft({ ...draft, credentials: Object.keys(next).length ? next : undefined });
       }}/>)}
-      <Field label="额外必需技能（包名/技能名，以逗号分隔）"><Input aria-label="额外必需技能" value={draft.skills.join(',')} onChange={event => setDraft({ ...draft, skills: event.target.value.split(',').map(value => value.trim()).filter(Boolean) })}/></Field>
+      <Field label="额外必需技能（包名/技能名，以逗号分隔）"><Input aria-label="额外必需技能" value={String(draft.skills)} onChange={event => setDraft({ ...draft, skills: event.target.value })}/></Field>
       {save.error && <Banner tone="danger">{save.error.message}</Banner>}
       <div className="flex gap-2"><Button type="submit" disabled={(!selected && draft.enabled) || save.isPending}>保存绑定</Button><Button type="button" disabled={!selected || preview.isPending} onClick={() => preview.mutate()}>解释已保存配置</Button></div>
     </form>

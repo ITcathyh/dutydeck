@@ -1690,6 +1690,18 @@ describe('dutydeck deploy 与 systemd unit', () => {
     }
   });
 
+  it.each(['unit', 'directory', 'port'])('refuses another runtime before draining on a conflicting %s', async mismatch => {
+    const source = fakeCheckout(join(tmp, 'checkout'));
+    const runtime = mismatch === 'directory' ? join(tmp, 'other') : tmp;
+    const unit = 'fixture.service';
+    write(join(runtime, 'deployment.json'), JSON.stringify({ unit: mismatch === 'unit' ? 'other.service' : unit, address: mismatch === 'port' ? 'http://127.0.0.1:4312' : 'http://127.0.0.1:4311', databasePath: join(tmp, 'other.db') }));
+    const sys = systemctl(join(tmp, 'releases/current/dist/cli.js'), join(tmp, 'unit.service'));
+    const fetch = vi.fn();
+    const result = await runDeploy({ unit, runtime, source }, { ...sys, platform: 'linux', fetch, checkSqlite: passingSqlite });
+    expect(result).toMatchObject({ status: 'refused', error: expect.stringContaining('不一致') });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('backs up the environment database, with deployment metadata priority=%s', async useMetadata => {
     const source = fakeCheckout(join(tmp, 'checkout'));
     const releases = join(tmp, 'releases');
@@ -1828,6 +1840,52 @@ describe('dutydeck deploy prune', () => {
     utimesSync(path, at, at);
   };
   const names = (dir: string) => readdirSync(dir).sort();
+
+  it('protects unit references when a symlink lives under a different parent', async () => {
+    const rel = makeReleases(2);
+    write(join(deployments, 'units', 'example.json'), JSON.stringify({ release: rel[0] }));
+    const alias = join(tmp, 'alias', 'releases');
+    mkdirSync(dirname(alias));
+    symlinkSync(releases, alias);
+    const result = await runDeployPrune({ releases: alias, keep: '1', dryRun: true }, { processPaths: noProcesses });
+    expect(result.ok).toBe(true);
+    expect(result.items).toEqual([]);
+    expect(result.deployments).toBe(realpathSync(deployments));
+  });
+
+  it('keeps the actual rollback release when pruning through a symlink', async () => {
+    const [inUse, previous, skipped, current] = makeReleases(4);
+    symlinkSync(releaseName(4), join(releases, 'current'));
+    write(join(deployments, releaseName(4), 'manifest.json'), JSON.stringify({ release: current, previous_release: previous }));
+    const alias = join(tmp, 'alias');
+    symlinkSync(releases, alias);
+    const result = await runDeployPrune({ releases: alias, keep: '1' }, { processPaths: () => [join(alias, basename(inUse), 'dist/cli.js')] });
+    expect(result.ok).toBe(true);
+    expect(existsSync(inUse)).toBe(true);
+    expect(existsSync(previous)).toBe(true);
+    expect(existsSync(skipped)).toBe(false);
+    expect(existsSync(current)).toBe(true);
+  });
+
+  it('keeps the rollback release recorded beside the alias only', async () => {
+    makeReleases(3);
+    const alias = join(tmp, 'legacy', 'releases');
+    mkdirSync(dirname(alias));
+    symlinkSync(releases, alias);
+    symlinkSync(releaseName(3), join(releases, 'current'));
+    write(join(dirname(alias), 'deployments', releaseName(3), 'manifest.json'),
+      JSON.stringify({ release: join(alias, releaseName(3)), previous_release: join(alias, releaseName(1)) }));
+    const result = await runDeployPrune({ releases: alias, keep: '1', dryRun: true }, { processPaths: noProcesses });
+    expect(result.items.map(item => item.name)).toEqual([releaseName(2)]);
+  });
+
+  it('protects a recent unmarked record with an empty manifest', async () => {
+    const name = '20260901T000000Z';
+    for (const id of [name, '20260902T000000Z']) write(join(deployments, id, 'manifest.json'), '{}');
+    const result = await runDeployPrune({ releases, keep: '1', dryRun: true, includeUnmarked: true }, { processPaths: noProcesses });
+    expect(result.skipped).toContain(name);
+    expect(result.items).toEqual([]);
+  });
 
   it('--dry-run 只报出会删什么和各自大小，不删任何东西', async () => {
     const rel = makeReleases(8);

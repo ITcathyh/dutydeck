@@ -627,7 +627,20 @@ export class AcpxAdapter implements AgentDriver {
         this.cpu.reset();
         timer = setTimeout(() => { this.cpu.sample(this.processIds()); timer = setTimeout(expireUnlessBusy, cpuWindowMs); }, idleTimeoutMs - cpuWindowMs);
       };
-      const idleWatch = { refresh: resetIdle, clear: () => { interrupting = true; clearIdle(); if (cancellationDeadline) clearTimeout(cancellationDeadline); } };
+      const idleWatch = { refresh: resetIdle, clear: () => {
+        interrupting = true;
+        clearIdle();
+        if (cancellationDeadline) clearTimeout(cancellationDeadline);
+        if (this.stopped || retireTimer) return;
+        retireTimer = setTimeout(() => {
+          if (this.stopped || this.turn !== turn) return;
+          cancellationExpired = true;
+          rejectIdle(Object.assign(new Error('Agent 未确认中断，本轮结果未知'), { code: ACP_CANCEL_UNCONFIRMED }));
+          this.endAgentProcesses();
+        }, STOP_CANCEL_TIMEOUT_MS);
+        // ACPX can still be draining events and usage after the prompt result.
+        void result.then(() => clearTimeout(retireTimer), () => {});
+      } };
       this.idleWatch = idleWatch;
       resetIdle();
       const stream = (async () => {

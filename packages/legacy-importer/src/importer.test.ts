@@ -193,6 +193,17 @@ afterEach(async () => {
 });
 
 describe('Botmux read-only importer', () => {
+  it('counts unsupported role and connector entries without allowing import', async () => {
+    const fixture = await createFixture({});
+    for (const dir of ['roles', 'team-roles', 'role-profiles', 'connectors']) {
+      for (const name of ['one', 'two']) await privateJson(join(fixture.dataDir, dir, name + '.json'), {});
+    }
+    const discovery = await discoverLegacySource({ source_home: fixture.sourceHome, fingerprint_key: fingerprintKey });
+    const plan = discovery.createPlan().private_plan;
+    expect(plan.summary).toMatchObject({ roles: 6, connectors: 2 });
+    expect(plan.blockers.map(item => item.code)).toEqual(expect.arrayContaining(['roles_unsupported', 'connectors_unsupported']));
+  });
+
   it('discovers a synthetic host, emits blockers, and never exposes paths, identities, prompts, or secrets', async () => {
     const fixture = await createFixture({ unknownField: true, unknownArtifact: true });
     const discovery = await discoverLegacySource({
