@@ -62,6 +62,19 @@ describe.each(rawFailures)('假报错不进群：%s', raw => {
     }
   });
 
+  it('完整披露失败时不渲染批准按钮，但保留拒绝入口', () => {
+    const task = {
+      id: 'n_permission', kind: 'dispatch', state: 'accepted', title: '执行受控操作', nodeId: 'node1', nodeName: '构建机', requesterId: 'ou_a', cwd: '/srv/private', directories: ['/srv/private'],
+      waits: [{ kind: 'permission', id: 'wait_1', title: '运行命令', operation: { source: 'acp_tool_call', kind: 'execute', cwd: '/srv/private', command: 'rm -rf /srv/private', commandExact: true, disclosure: 'hidden' }, approvable: false }],
+      card: {}, createdAt: '', updatedAt: '', place: { appId: 'cli_a', chatId: 'oc_group', chatType: 'group', scopeId: 'chat', messageId: 'om_a' }
+    };
+    const card = nodeTaskCardInput({ online: true, machines: [{ id: 'node1', info: { allow: ['approvals'] } }], task } as unknown as NodeChatView, undefined, 1000);
+    const json = JSON.stringify(card);
+    expect(json).not.toContain('node_approve');
+    expect(json).toContain('node_reject');
+    expect(json).toContain('操作或范围没有完整展示，不能在这里批准。');
+  });
+
   it('派给其他机器的任务：失败原因和操作没成功的说明', () => {
     const view = (chatType: string, patch: object) => ({ online: true, machines: [], task: {
       id: 'n1', kind: 'dispatch', state: 'failed', title: '跑测试', nodeId: 'node1', nodeName: '构建机', requesterId: 'ou_a', waits: [], card: {}, createdAt: '', updatedAt: '',
@@ -118,6 +131,36 @@ describe.each(rawFailures)('假报错不进群：%s', raw => {
     expect(JSON.stringify(update.mock.lastCall)).toContain('没有改成：');
     expect(leakedRaw(await fail('direct:ou_a', 'ou_a'))).toContain('/srv/private');
   });
+});
+
+it('确认卡显示截止时间和操作范围，目标漂移、无权限与过期点击都不执行', async () => {
+  const repos = await open();
+  const now = Date.parse('2026-12-31T00:00:00.000Z');
+  const reply = vi.fn(async (_input: any) => ({ messageId: 'om_confirm' }));
+  const update = vi.fn(async (_input: any) => ({ messageId: 'om_confirm' }));
+  const cards = new LarkConfirmCards({ repository: repos.collaboration, readConfig: async () => ({ appId: 'cli_a', listening: true }) as any,
+    serviceFor: () => ({ reply, update }) as any, now: () => new Date(now), ttlMs: 3_600_000 });
+  const apply = vi.fn(async () => '已改成');
+  cards.register('demo', { requesterOnly: true, authorize: async () => true, apply });
+  const record = await cards.request({ kind: 'demo', scope: { appId: 'cli_a', chatId: 'oc_group' }, requesterId: 'ou_a', replyTo: { messageId: 'om_source' }, title: '确认', summary: '改成按需', payload: {} });
+  expect(record).toBeDefined();
+  expect(JSON.stringify(reply.mock.calls[0])).toContain('截止：2026-12-31 09:00（北京时间）');
+  expect(JSON.stringify(reply.mock.calls[0])).toContain('操作人：仅发起人');
+  expect(await cards.handle('cli_a', { dutydeck_confirm: 'confirm', confirm_id: record!.id, chat_id: 'oc_other' }, 'ou_a', { messageId: 'om_confirm', chatId: 'oc_other' }))
+    .toMatchObject({ type: 'warning', content: '这张确认卡已失效。' });
+  expect(apply).not.toHaveBeenCalled();
+  cards.register('demo', { requesterOnly: true, authorize: async () => '没有权限', apply });
+  expect(await cards.handle('cli_a', { dutydeck_confirm: 'confirm', confirm_id: record!.id, chat_id: 'oc_group' }, 'ou_b', { messageId: 'om_confirm', chatId: 'oc_group' }))
+    .toMatchObject({ type: 'warning', content: '只有发起人能操作这张确认卡。' });
+  cards.register('demo', { requesterOnly: true, authorize: async () => true, apply });
+  const expired = new LarkConfirmCards({ repository: repos.collaboration, readConfig: async () => ({ appId: 'cli_a', listening: true }) as any,
+    serviceFor: () => ({ reply, update }) as any, now: () => new Date(now + 3_600_001), ttlMs: 3_600_000 });
+  expired.register('demo', { requesterOnly: true, authorize: async () => true, apply });
+  const toast = await expired.handle('cli_a', { dutydeck_confirm: 'confirm', confirm_id: record!.id, chat_id: 'oc_group' }, 'ou_a', { messageId: 'om_confirm', chatId: 'oc_group' });
+  expect(toast).toMatchObject({ type: 'warning', content: '这张确认卡已过期，没有改动。' });
+  expect(apply).not.toHaveBeenCalled();
+  expect(JSON.stringify(update.mock.calls.at(-1))).toContain('已过期');
+  expect(JSON.stringify(update.mock.calls.at(-1))).not.toContain('confirm_actions');
 });
 
 it('Leader 规划失败的文字提醒：群里用不带原始报错的说法，私聊用原文', async () => {

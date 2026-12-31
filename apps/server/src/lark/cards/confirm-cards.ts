@@ -36,6 +36,8 @@ export interface LarkConfirmRequest {
   dedupeKey?: string;
   /** 确认按钮上的字，缺省「确认」。 */
   confirmLabel?: string;
+  /** 卡片上公开显示谁可以点按钮；未提供时按 handler 权限规则生成。 */
+  actorScope?: string;
 }
 export interface LarkConfirmRecord extends LarkConfirmRequest { id: string; expiresAt: string; cardMessageId?: string }
 export interface LarkConfirmHandler {
@@ -62,6 +64,16 @@ export interface LarkConfirmCardsOptions {
 }
 type Toast = { type: 'success' | 'info' | 'warning' | 'error'; content: string };
 const actionKind = (kind: string) => `confirm.${kind}`;
+
+/** Format confirmation deadlines in a stable, phone-readable Beijing time label. */
+export function formatLarkConfirmDeadline(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}（北京时间）`;
+}
 export const larkConfirmActionId = (kind: string, scope: CollaborationScope, key: string) => `confirm_${digest([kind, scope, key])}`;
 
 export class LarkConfirmCards {
@@ -102,8 +114,10 @@ export class LarkConfirmCards {
       return undefined;
     }
     const expiresAt = new Date(this.now().getTime() + (this.options.ttlMs ?? 24 * 3_600_000)).toISOString();
+    const handler = this.handlers.get(input.kind)!;
+    const actorScope = input.actorScope?.trim() || (handler.requesterOnly ? '仅发起人' : '发起人或有权限的成员');
     const begun = await repo.beginAction({ id, scope: input.scope, kind: actionKind(input.kind), requesterId: input.requesterId, inputDigest: digest([input.kind, input.payload]),
-      payload: { kind: input.kind, title: input.title, summary: input.summary, payload: input.payload, replyTo: input.replyTo, expiresAt } });
+      payload: { kind: input.kind, title: input.title, summary: input.summary, payload: input.payload, replyTo: input.replyTo, expiresAt, actorScope } });
     if (!begun.created) return recordOf(begun.action);
     try {
       const config = await this.options.readConfig(input.scope.appId, input.scope.chatId);
@@ -111,7 +125,7 @@ export class LarkConfirmCards {
       // 等人点的卡按进行中且等人处理来画（橙色），与审批卡、定时委托确认卡一致。
       const cardInput: LarkReplyInput = { messageId: input.replyTo.messageId, replyInThread: Boolean(input.replyTo.threadId),
         state: 'running', readOnly: true, retryable: false, ...(config.adhdMode && input.kind === 'participation_act' ? { adhdMode: true } : {}), taskName: input.title, statusLabel: '待确认', awaitingHuman: true,
-        elements: buildLarkConfirmElements({ confirmId: id, chatId: input.scope.chatId, body: input.summary, pending: true, ...(input.confirmLabel ? { confirmLabel: input.confirmLabel } : {}) }), idempotencyKey: id.slice(0, 50) };
+        elements: buildLarkConfirmElements({ confirmId: id, chatId: input.scope.chatId, body: input.summary, pending: true, deadline: formatLarkConfirmDeadline(expiresAt), actorScope, ...(input.confirmLabel ? { confirmLabel: input.confirmLabel } : {}) }), idempotencyKey: id.slice(0, 50) };
       if (input.preview) cardInput.elements = previewElements(cardInput, await input.preview());
       const service = this.options.serviceFor(config);
       if (input.directTo && !service.send) throw new Error('当前连接不能发送私聊卡片');
@@ -145,7 +159,7 @@ export class LarkConfirmCards {
     if (handler.requesterOnly && operatorOpenId !== record.requesterId) return { type: 'warning', content: '只有发起人能操作这张确认卡。' };
     if (handler.requesterOnly && !record.cardMessageId) return { type: 'warning', content: '确认卡正在登记，请稍后重试。' };
     if (Date.parse(record.expiresAt) <= this.now().getTime()) {
-      await this.finish(action, record, 'suppressed', '已过期', `${record.summary}\n\n这张卡已过期，没有改动。${handler.expiredHint ?? '需要的话请重新说一次。'}`);
+      await this.finish(action, record, 'suppressed', '已过期', `${record.summary}\n\n这张卡已过期（截止 ${formatLarkConfirmDeadline(record.expiresAt)}），没有改动。${handler.expiredHint ?? '需要的话请重新说一次。'}`);
       return { type: 'warning', content: '这张确认卡已过期，没有改动。' };
     }
     if (parsed.decision === 'cancel') {
@@ -177,7 +191,7 @@ export class LarkConfirmCards {
     try {
       const config = await this.options.readConfig(record.scope.appId, record.scope.chatId);
       if (config) await this.options.serviceFor(config).update({ messageId: record.cardMessageId, state: status === 'failed' ? 'failed' : status === 'suppressed' ? 'interrupted' : 'completed', readOnly: true, retryable: false,
-        taskName: record.title, statusLabel: label, elements: buildLarkConfirmElements({ confirmId: record.id, chatId: record.scope.chatId, body, pending: false }) });
+        taskName: record.title, statusLabel: label, elements: buildLarkConfirmElements({ confirmId: record.id, chatId: record.scope.chatId, body, pending: false, deadline: formatLarkConfirmDeadline(record.expiresAt), actorScope: record.actorScope ?? (this.handlers.get(record.kind)?.requesterOnly ? '仅发起人' : '发起人或有权限的成员') }) });
     } catch (updateError) {
       // 卡片没刷新不影响结果，结果已经写进确认单；按钮再点会提示已处理。
       this.options.log?.warn({ error: updateError, scope: record.scope, confirmId: record.id }, '刷新确认卡失败');
@@ -187,10 +201,10 @@ export class LarkConfirmCards {
 }
 
 function recordOf(action: CollaborationAction): LarkConfirmRecord {
-  const payload = action.payload as { kind?: string; title?: string; summary?: string; payload?: Record<string, string | number | boolean>; replyTo?: { messageId: string; threadId?: string }; expiresAt?: string };
+  const payload = action.payload as { kind?: string; title?: string; summary?: string; payload?: Record<string, string | number | boolean>; replyTo?: { messageId: string; threadId?: string }; expiresAt?: string; actorScope?: string };
   return { id: action.id, kind: payload.kind ?? action.kind.slice('confirm.'.length), scope: action.scope, requesterId: action.requesterId,
     replyTo: payload.replyTo ?? { messageId: '' }, title: payload.title ?? '确认', summary: payload.summary ?? '', payload: payload.payload ?? {},
-    expiresAt: payload.expiresAt ?? new Date(0).toISOString(), ...(action.receipt ? { cardMessageId: action.receipt } : {}) };
+    expiresAt: payload.expiresAt ?? new Date(0).toISOString(), ...(payload.actorScope ? { actorScope: payload.actorScope } : {}), ...(action.receipt ? { cardMessageId: action.receipt } : {}) };
 }
 
 

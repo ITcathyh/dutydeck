@@ -714,14 +714,27 @@ const maxConfirmIdLength = 128;
 /** 私聊发给某个人的确认卡不属于任何群，确认单记在 direct:<open_id> 名下。 */
 export const larkDirectConfirmPrefix = 'direct:ou_';
 
-export function buildLarkConfirmElements(input: { confirmId: string; chatId: string; body: string; pending: boolean; confirmLabel?: string }): LarkCardElement[] {
+export function buildLarkConfirmElements(input: {
+  confirmId: string;
+  chatId: string;
+  body: string;
+  pending: boolean;
+  confirmLabel?: string;
+  /** Visible deadline and actor scope keep a pending card self-explanatory after it is forwarded. */
+  deadline?: string;
+  actorScope?: string;
+}): LarkCardElement[] {
   const body: LarkCardElement = { tag: 'markdown', element_id: 'confirm_body', content: input.body, text_align: 'left', text_size: 'normal_v2', margin: '0px' };
-  if (!input.pending || !input.confirmId || input.confirmId.length > maxConfirmIdLength) return [body];
+  const details = [
+    input.deadline?.trim() ? { tag: 'markdown', element_id: 'confirm_deadline', content: `<font color='grey'>截止：${input.deadline.trim()}</font>`, text_size: 'notation', margin: '0px' } : undefined,
+    input.actorScope?.trim() ? { tag: 'markdown', element_id: 'confirm_actor_scope', content: `<font color='grey'>操作人：${input.actorScope.trim()}</font>`, text_size: 'notation', margin: '0px' } : undefined
+  ].filter(Boolean) as LarkCardElement[];
+  if (!input.pending || !input.confirmId || input.confirmId.length > maxConfirmIdLength) return [body, ...details];
   const button = (decision: LarkConfirmValue['decision'], label: string, type: string): LarkCardElement => ({
     tag: 'button', element_id: `confirm_${decision}`, type, text: { tag: 'plain_text', content: label },
     behaviors: [{ type: 'callback', value: { dutydeck_confirm: decision, confirm_id: input.confirmId, chat_id: input.chatId } }]
   });
-  return [body, { tag: 'column_set', element_id: 'confirm_actions', flex_mode: 'none', horizontal_spacing: '8px', columns: [
+  return [body, ...details, { tag: 'column_set', element_id: 'confirm_actions', flex_mode: 'none', horizontal_spacing: '8px', columns: [
     { tag: 'column', width: 'auto', elements: [button('confirm', input.confirmLabel ?? '确认', 'primary')] },
     { tag: 'column', width: 'auto', elements: [button('cancel', '取消', 'default')] }
   ] }];
