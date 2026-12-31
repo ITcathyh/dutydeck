@@ -1,5 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import type { RunSummary } from '../api';
+import type { RunSummary, Session } from '../api';
+import { needsAttention } from './workspace-model';
 import { viewPreferenceKey } from '../lib/view-preferences';
 
 /*
@@ -7,11 +8,12 @@ import { viewPreferenceKey } from '../lib/view-preferences';
   每个会话记看过的最后结果序号；没记过的会话按基线时间判断，首次升级时已有的历史不会变成未读。
 */
 type Result = NonNullable<RunSummary['result']>;
-type SeenState = { since: string; seen: Record<string, number> };
+type SeenState = { since: string; seen: Record<string, number>; /** 需要处理的状态指纹，旧版 localStorage 没有此字段时按已读基线兼容。 */ attention?: Record<string, string> };
 
 const storageKey = () => viewPreferenceKey('seen-results');
 const memory = new Map<string, SeenState>();
 const results = new Map<string, Map<string, Result>>();
+const attention = new Map<string, Map<string, string>>();
 /** 本次打开页面后实际显示过的答复（按执行轮次或任务编号）。 */
 const shown = new Set<string>();
 const listeners = new Set<() => void>();
@@ -32,6 +34,59 @@ function save(key: string, state: SeenState) {
   memory.set(key, state);
   try { localStorage.setItem(key, JSON.stringify(state)); } catch { /* 只在本页内生效。 */ }
 }
+
+
+function attentionFingerprint(session: Session, summary?: RunSummary): string | undefined {
+  if (!needsAttention(session, summary)) return;
+  return [
+    session.state, session.updatedAt, session.error?.trim() ?? '',
+    summary?.taskId ?? '', summary?.status ?? '', summary?.updatedAt ?? '',
+    summary?.taskReport?.status ?? '', summary?.taskReport?.reportedAt ?? ''
+  ].join('|');
+}
+
+/** 记录当前需要处理的状态。首次升级时建立已读基线，不把已有阻塞项突然变成未读。 */
+export function observeAttention(sessions: Session[], summaries: Record<string, RunSummary> = {}) {
+  const key = storageKey();
+  const current = new Map<string, string>();
+  for (const session of sessions) {
+    const fingerprint = attentionFingerprint(session, summaries[session.id]);
+    if (fingerprint) current.set(session.id, fingerprint);
+  }
+  attention.set(key, current);
+  const state = load(key);
+  if (!state) return;
+  if (!state.attention) {
+    state.attention = Object.fromEntries(current);
+    save(key, state);
+    emit();
+  }
+}
+
+export function isAttentionUnread(sessionId: string, session: Session, summary?: RunSummary): boolean {
+  const fingerprint = attentionFingerprint(session, summary);
+  if (!fingerprint) return false;
+  const state = load(storageKey());
+  if (!state?.attention) return false;
+  return state.attention[sessionId] !== fingerprint;
+}
+
+/** 进入任务详情或待办条目后，确认当时看到的需要处理状态。 */
+export function reportAttentionShown(sessionId: string) {
+  const key = storageKey();
+  const fingerprint = attention.get(key)?.get(sessionId);
+  const state = load(key);
+  if (!fingerprint || !state) return;
+  if (state.attention?.[sessionId] === fingerprint) return;
+  state.attention = { ...(state.attention ?? {}), [sessionId]: fingerprint };
+  save(key, state);
+  emit();
+}
+
+// 语义别名供待办入口使用，保留上面的名字以兼容现有调用方。
+export const observeNeedsHandling = observeAttention;
+export const isNeedsHandlingUnread = isAttentionUnread;
+export const reportNeedsHandlingShown = reportAttentionShown;
 
 function markShown(key: string) {
   const state = load(key);
@@ -57,7 +112,8 @@ export function observeResults(summaries: RunSummary[]) {
     for (const { at } of latest.values()) {
       if (since === undefined || at > since) since = at;
     }
-    save(key, { since: since ?? new Date().toISOString(), seen: Object.fromEntries([...latest].map(([id, result]) => [id, result.sequence])) });
+    const initialAttention = attention.get(key);
+    save(key, { since: since ?? new Date().toISOString(), seen: Object.fromEntries([...latest].map(([id, result]) => [id, result.sequence])), ...(initialAttention ? { attention: Object.fromEntries(initialAttention) } : {}) });
     emit();
   }
   if (markShown(key)) emit();
@@ -94,6 +150,11 @@ export function useUnreadResults() {
   return isResultUnread;
 }
 
+export function useUnreadAttention() {
+  useSyncExternalStore(subscribe, () => version, () => 0);
+  return isAttentionUnread;
+}
+
 /** 挂在最终答复上：它进入可见区域且页面在前台时才算看过。 */
 export function useResultShownRef<T extends Element>(id: string | undefined) {
   const ref = useRef<T>(null);
@@ -115,6 +176,7 @@ export function useResultShownRef<T extends Element>(id: string | undefined) {
 export function resetUnreadResults() {
   memory.clear();
   results.clear();
+  attention.clear();
   shown.clear();
   emit();
 }

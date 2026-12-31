@@ -20,7 +20,7 @@ import {
   sessionWorkspaceName,
   sessionNowLine
 } from './workspace-model';
-import { useUnreadResults } from './unread-results';
+import { observeAttention, reportAttentionShown, useUnreadAttention, useUnreadResults } from './unread-results';
 import { fallbackRunTitle, sessionDisplayName } from './run-summary';
 import { Badge, Button, Card, EmptyState, Skeleton, StatusBadge } from '../ui/primitives';
 import { createTaskAffordance } from './status';
@@ -84,12 +84,13 @@ const sectionCopy: Record<WorkbenchTaskSection, { title: string; description: st
 };
 
 /** 未读标记：视觉上只是一个小圆点，读屏读文字。 */
-function UnreadDot() {
-  return <><span aria-hidden="true" className="mr-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-action align-middle"/><span className="sr-only">有未看的结果</span></>;
+function UnreadDot({ label = '有未看的结果', testId = 'unread-dot' }: { label?: string; testId?: string }) {
+  return <><span aria-hidden="true" data-testid={testId} className="mr-1.5 inline-block h-2 w-2 shrink-0 rounded-full bg-action align-middle"/><span className="sr-only">{label}</span></>;
 }
 
-function TaskRow({ session, summary, agent, section, unread, onSelect, selection }: {
+function TaskRow({ session, summary, agent, section, unread, needsHandlingUnread, onSelect, selection }: {
   unread?: boolean;
+  needsHandlingUnread?: boolean;
   session: Session;
   summary?: RunSummary;
   agent?: Agent;
@@ -111,13 +112,13 @@ function TaskRow({ session, summary, agent, section, unread, onSelect, selection
     <button
     type="button"
     data-task-priority={section}
-    onClick={() => onSelect(session.id)}
+    onClick={() => { if (needsHandlingUnread) reportAttentionShown(session.id); onSelect(session.id); }}
     className="group grid min-h-[72px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 text-left transition-colors duration-fast ease-out hover:bg-muted sm:flex sm:items-center sm:gap-3 sm:px-5"
   >
     {/* 徽标文案与归档优先判据都来自 effectiveStatus，由 StatusBadge 单点消费；这里不再拼配色字符串。 */}
     <span className="mt-0.5 shrink-0 sm:mt-0"><StatusBadge session={session} summary={summary}/></span>
     <span className="min-w-0 flex-1">
-      <strong className="line-clamp-2 text-body font-medium text-primary sm:line-clamp-none sm:block sm:truncate" title={title}>{unread && <UnreadDot/>}{title}</strong>
+      <strong className="line-clamp-2 text-body font-medium text-primary sm:line-clamp-none sm:block sm:truncate" title={title}>{unread && <UnreadDot/>}{needsHandlingUnread && <UnreadDot label="需要处理" testId="needs-handling-dot"/>}{title}</strong>
       {now && <span className="mt-1 line-clamp-2 break-words text-caption text-secondary sm:line-clamp-1">{now.question ? `问：${now.text}` : now.text}</span>}
       <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-secondary">
         {session.matter && session.matter.sessionIds.length > 1 && <><span>{session.matter.sessionIds.length} 个会话</span><span aria-hidden="true">·</span></>}<span>{sessionWorkspaceName(session)}</span><span aria-hidden="true">·</span><span>{agent?.name ?? session.agentId}</span>
@@ -216,8 +217,12 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
     });
   }, [sessions]);
   const counts = workbenchCounts(sessions, summaries);
+  const attentionTarget = sessions.find(session => workbenchTaskSection(session, summaries[session.id]) === 'attention');
   const isUnread = useUnreadResults();
+  const isAttentionUnread = useUnreadAttention();
+  useEffect(() => { observeAttention(rawSessions, summaries); }, [rawSessions, summaries]);
   const unread = (session: Session) => (session.matter?.sessionIds ?? [session.id]).some(id => isUnread(id, summaries[id]?.result));
+  const needsHandlingUnread = (session: Session) => (session.matter?.sessionIds ?? [session.id]).some(id => isAttentionUnread(id, rawById.get(id) ?? session, summaries[id]));
   const allOrdered = orderSessionsForWorkbench(sessions, view, summaries);
   const search = query.trim().toLocaleLowerCase();
   const ordered = home ? allOrdered : allOrdered.filter(session => {
@@ -258,6 +263,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
           <p className="text-caption text-subtle">{home ? new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()) : 'WORKSPACE'}</p>
           <h1 id="workspace-overview-title" className="mt-1 text-display font-semibold tracking-[-.035em] text-primary">{home ? '总览' : '全部任务'}</h1>
           <p className="mt-2 text-body text-secondary" role="status">{headlineFor({ loading, agentsLoading, counts, hasAgents: agents.length > 0 })}</p>
+          {home && counts.attention > 0 && attentionTarget && <button type="button" data-testid="attention-kpi" aria-label={`打开待你处理的任务，共 ${counts.attention} 个`} onClick={() => (onSelectAttention ?? onSelect)(attentionTarget.id)} className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-md border border-warning-border bg-warning-soft px-3 text-caption font-medium text-warning hover:bg-hover"><span>待你处理</span><strong className="tabular-nums">{counts.attention}</strong><ArrowRight aria-hidden="true" size={14}/></button>}
         </div>
         <Button variant="secondary" tone="inverse" disabled={createTask.disabled} onClick={createTask.onClick} icon={<Plus size={17}/>}>{createTask.label}</Button>
       </header>
@@ -296,7 +302,7 @@ export function WorkspaceOverview({ sessions: rawSessions, summaries, agents, lo
             return <section key={section.id} aria-labelledby={`task-section-${section.id}`}>
               <div className="mb-3 flex items-center gap-2"><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${sectionDot[section.id]}`}/><h2 id={`task-section-${section.id}`} className="text-title font-semibold text-primary">{sectionCopy[section.id].title}</h2><span className="text-caption tabular-nums text-subtle">{section.sessions.length}</span></div><p className="sr-only">{sectionCopy[section.id].description}</p>
               <div className={section.id === 'attention' ? 'overflow-hidden rounded-lg border border-default bg-surface' : 'border-y border-default'}>
-                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} unread={unread(session)} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: isSelectable(session) && selectedIds.has(session.id), disabled: session.source === 'work_item', onChange: () => toggleSelected(session.id) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
+                {rows.length ? rows.map(session => <TaskRow key={session.id} session={session} unread={unread(session)} needsHandlingUnread={needsHandlingUnread(session)} summary={summaries[session.id]} agent={agents.find(agent => agent.id === session.agentId)} section={section.id} onSelect={session.matter && session.matter.sessionIds.length > 1 ? () => setMatterId(session.matter!.id) : home && section.id === 'attention' ? onSelectAttention ?? onSelect : onSelect} selection={selecting ? { checked: isSelectable(session) && selectedIds.has(session.id), disabled: session.source === 'work_item', onChange: () => toggleSelected(session.id) } : undefined}/>) : <EmptyState tone="positive" title={inbox && !inbox.failed && inbox.items.length > 0 ? '没有需要恢复的任务' : '需要你处理的事项已清空'} description="正在进行的任务会继续推进。"/>}
                 {truncated && <button type="button" onClick={() => onViewChange(sectionView[section.id])} className="flex min-h-10 w-full items-center justify-center gap-2 border-t border-default px-3 py-2 text-caption text-action hover:bg-hover">查看全部 {section.sessions.length} 个{sectionCopy[section.id].title}的任务<ArrowRight aria-hidden="true" size={14}/></button>}
               </div>
             </section>;

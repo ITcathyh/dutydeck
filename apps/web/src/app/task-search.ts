@@ -2,18 +2,19 @@ import type { Agent, RunSummary, Session } from '../api';
 import { fallbackRunTitle } from '../sessions/run-summary';
 import { workspaceName } from '../sessions/workspace-model';
 
-export type TaskSearchField = 'goal' | 'workspace' | 'agent';
+export type TaskSearchField = 'goal' | 'summary' | 'workspace' | 'agent' | 'status';
 export type TaskSearchMatch = { session: Session; score: number; fields: TaskSearchField[] };
+type TaskSearchCandidates = Partial<Record<TaskSearchField, string[]>>;
 export type TaskSearchInput = { sessions: Session[]; summaries: Record<string, RunSummary>; agents: Agent[]; query: string };
 
 // 排序规则（打分只依赖文本，与当前时间无关，便于测试与预期一致）：
-// 1. 字段优先级：任务目标 300 > 工作区 200 > Agent 100。同一个词在多个字段命中时按最高权重字段计分，
-//    字段间差值 100 大于字段内最高加成 90，因此「目标命中」永远排在「工作区命中」之前。
+// 1. 字段优先级：任务目标 300 > 执行摘要 250 > 工作区 200 > Agent 100 > 状态 50。同一个词在多个字段命中时按最高权重字段计分，
+//    字段间差值 100 大于字段内最高加成 90，因此高优先级字段永远排在低优先级字段之前。
 // 2. 字段内：前缀命中 +60，再按命中位置越靠前加 (30 - index) 分，所以前缀优于中段、靠前优于靠后。
 // 3. 多词查询取每个词的最高得分求和（同一次查询词数相同，可直接比较）。
 // 4. 得分相同时按 updatedAt 倒序（缺失则用 createdAt），仍相同时按 id 升序，保证顺序稳定可预测。
-const searchFields: TaskSearchField[] = ['goal', 'workspace', 'agent'];
-const fieldWeight: Record<TaskSearchField, number> = { goal: 300, workspace: 200, agent: 100 };
+const searchFields: TaskSearchField[] = ['goal', 'summary', 'workspace', 'agent', 'status'];
+const fieldWeight: Record<TaskSearchField, number> = { goal: 400, summary: 300, workspace: 200, agent: 100, status: 0 };
 const prefixBonus = 60;
 const positionBonus = 30;
 
@@ -39,15 +40,21 @@ function normalizedCandidates(values: Array<string | undefined>): string[] {
 }
 
 /** 一个任务在各字段上的候选检索串：工作区同时收录短名与完整 cwd，Agent 同时收录展示名与原始 id。 */
-export function taskSearchCandidates(session: Session, summary?: RunSummary, agent?: Agent): Record<TaskSearchField, string[]> {
+export function taskSearchCandidates(session: Session, summary?: RunSummary, agent?: Agent): TaskSearchCandidates {
   const cwd = session.cwd?.trim() ?? '';
   const sourceCwd = session.workspaceSourceCwd?.trim() || cwd;
   const workspaceValues = sourceCwd === cwd ? [workspaceName(cwd), cwd] : [workspaceName(sourceCwd), sourceCwd, workspaceName(cwd), cwd];
-  return {
+  const candidates: TaskSearchCandidates = {
     goal: normalizedCandidates([session.name, summary?.prompt, (session.name?.trim() || summary?.prompt?.trim()) ? undefined : fallbackRunTitle(session.source)]),
     workspace: normalizedCandidates(workspaceValues),
     agent: normalizedCandidates([agent?.name, session.agentId])
   };
+  // 最终答复、提问与收尾报告是执行摘要，允许按结果中出现的具体文本检索。
+  const summaryCandidates = normalizedCandidates([summary?.answerExcerpt, summary?.questionExcerpt, summary?.taskReport?.question, summary?.taskReport?.summary]);
+  if (summaryCandidates.length) candidates.summary = summaryCandidates;
+  const statusCandidates = normalizedCandidates([session.archivedAt ? '已归档 archived' : undefined]);
+  if (statusCandidates.length) candidates.status = statusCandidates;
+  return candidates;
 }
 
 function bestIndex(term: string, values: string[]): number {
@@ -66,7 +73,7 @@ function scoreSession(terms: string[], candidates: Record<TaskSearchField, strin
   for (const term of terms) {
     let termScore = -1;
     for (const field of searchFields) {
-      const index = bestIndex(term, candidates[field]);
+      const index = bestIndex(term, candidates[field] ?? []);
       if (index < 0) continue;
       hitFields[field] = true;
       // 字段权重从高到低遍历，第一个命中的字段即该词的计分字段。
